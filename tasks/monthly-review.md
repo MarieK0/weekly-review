@@ -19,6 +19,7 @@ Write my monthly review for the previous full month. Casual tone, addressing me 
    - "context" for titles that say nothing by themselves (e.g. "ChatGPT", "New Tab", a profile page): their time goes to the course running at that moment or to what I did right before or after.
    - "none" for leisure (messengers, social media, videos, shopping).
    - Just "Uni" or "Work" if only the area is clear.
+   Browser pages are listed even when I only had them open briefly, and most of those are neither work nor studying. Count a page as Uni, Work or Private only if its title itself shows that it is about studying, my work or a private project; the course running at that time and what I did around it only help to pick the subject or project, they are not a reason to count a page. Shopping, videos, music, news, recipes and anything else that is unclear is "none", even in the middle of a study or work session. Use "context" only for pages without a topic of their own (an empty tab, a chat app's start page, a login page).
    Save the decisions; they are remembered, so later reviews only ask about new titles:
    cd ~/weekly-review && /usr/bin/python3 review.py save-titles <<'EOF'
    [{"no": 1, "target": "Uni/Databases"}, {"no": 2, "target": "none"}]
