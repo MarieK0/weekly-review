@@ -61,6 +61,11 @@ CHAT_COLUMNS = ["date", "title", "area", "subject"]
 # A window title that says nothing by itself (decision "context", e.g. "ChatGPT") takes the
 # course running at that moment or the activity at most this far before or after it
 CONTEXT_MIN = 20
+# Window titles are listed for sorting from this many seconds in the period. In a browser the
+# limit is lower: looking something up (a web search and the pages opened from it) rarely keeps
+# one page open for a whole minute, and that time would never be counted otherwise
+TITLE_MIN = 60
+BROWSER_TITLE_MIN = 20
 
 
 # ---------- Helpers ----------
@@ -927,8 +932,9 @@ PENDING = os.path.join(BASE, "titles-pending.json")  # number -> title of the la
 
 def titles(kind, value=None, today=None):
     """Prints the window titles of a period that no rule could assign, or only to an area (at
-    least 1 minute each), with the course running at that time and what you did around it, so
-    Claude can sort them. Each gets a number for save-titles (titles can be very long)."""
+    least TITLE_MIN seconds each, browser pages such as web searches from BROWSER_TITLE_MIN), with
+    the course running at that time and what you did around it, so Claude can sort them. Each
+    gets a number for save-titles (titles can be very long)."""
     today = today or date.today()
     start_date, end_date, label, _ = period(kind, value, today)
     try:
@@ -944,7 +950,7 @@ def titles(kind, value=None, today=None):
         out = []
         for (app, title), sp in found.items():
             seconds = sum((e - s).total_seconds() for s, e in sp)
-            if seconds < 60:
+            if seconds < (BROWSER_TITLE_MIN if activitywatch.is_browser(app) else TITLE_MIN):
                 continue
             during, around = defaultdict(float), defaultdict(float)
             for s, e in sp:
@@ -972,7 +978,8 @@ def titles(kind, value=None, today=None):
             n = str(len(pending) + 1)
             pending[n] = title
             short = title if len(title) <= 160 else title[:157] + "…"
-            print(f"| {n} | {cell(short)} | {cell(app)} | {duration(timedelta(seconds=seconds))} | {days_text(ds)} "
+            time_ = f"{round(seconds)} s" if seconds < 60 else duration(timedelta(seconds=seconds))
+            print(f"| {n} | {cell(short)} | {cell(app)} | {time_} | {days_text(ds)} "
                   f"| {cell(during)} | {cell(around)} |")
         print()
     tmp = PENDING + ".tmp"

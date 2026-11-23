@@ -34,6 +34,8 @@ from export import DOCUMENTS, ONLYOFFICE_RECENTS
 API = "http://localhost:5600/api/0"
 DELETE_PER_RUN = 3000
 IGNORE = {"claude"}
+# Browsers, by a word in the app name ("Brave Browser", "Google Chrome"); see is_browser
+BROWSERS = {"brave", "chrome", "chromium", "firefox", "safari", "edge", "arc", "opera", "vivaldi"}
 TITLES = os.path.join(BASE, "titles.csv")  # window title -> decision (see the docstring)
 TITLE_COLUMNS = ["title", "target", "decided"]
 APPS = {app.lower(): target(t) for app, t in (SETTINGS.get("apps") or {}).items()}
@@ -126,6 +128,12 @@ def _document_history():
     except (OSError, ET.ParseError):
         pass
     return sorted(e for e in entries if e[1])
+
+
+def is_browser(app):
+    """True for a web browser. Looking something up (a search, the pages opened from it) rarely
+    keeps one page open for long, so review.py lists browser pages for sorting much earlier."""
+    return bool(BROWSERS & set((app or "").lower().split()))
 
 
 def valid_decision(text):

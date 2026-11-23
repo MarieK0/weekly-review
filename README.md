@@ -124,7 +124,9 @@ Each source is optional; whatever is not set up is skipped.
 - **Studying in the browser and elsewhere:** window titles that no rule matches (lecture slides
   from a download, a quiz page, a chat or web search about a course topic) are sorted by Claude
   at the start of each review (`review.py titles` / `save-titles`), and the decisions are kept in
-  `titles.csv` so later reviews only ask about new titles. Titles that say nothing by themselves,
+  `titles.csv` so later reviews only ask about new titles. A title is sorted once it adds up to
+  a minute in the period; in a browser 20 seconds are enough, so that looking something up (a
+  web search and the pages opened from it) counts too. Titles that say nothing by themselves,
   like "ChatGPT", get the course running at that moment or what you did right before or after.
   Leisure (messengers, social media, videos) stays "unassigned" and does not count.
 - **Uni totals:** if you are active on your laptop during a timetable course, that time is
