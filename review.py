@@ -3,7 +3,8 @@
 
 Usage:
   review.py strava-query week|month [..]   JavaScript that fetches the period's activities in
-                                           the logged-in browser on strava.com
+                                           the logged-in browser on strava.com (for runs also
+                                           the pulse, and older runs for the running trend)
   review.py data week [YYYY-Www] [--strava -]   data for one week (default: the last full week);
                                            with --strava - the result of the Strava query is
                                            read from stdin
@@ -16,7 +17,8 @@ Usage:
   review.py projects                       known work projects, subjects and private folders
                                            (helps the chat log task to assign chats)
   review.py titles week|month [..]          window titles of the period that no rule could
-                                           assign, for Claude to sort (e.g. slides, ChatGPT)
+                                           assign (e.g. slides, ChatGPT) and Claude sessions
+                                           outside your project folders, for Claude to sort
   review.py save-titles < titles.json      remembers those decisions in titles.csv
   review.py cleanup                        deletes what is no longer needed
 
@@ -38,7 +40,9 @@ Only files named exactly like above are deleted.
 
 Claude Code time is only the time in which you were active (export.py explains how it is
 calculated), and the time in claude.ai chats is counted the same way from the times of the
-messages (chat_activity). Parallel sessions do not count twice."""
+messages (chat_activity). Parallel sessions do not count twice. A Claude Code session outside
+your project folders counts as Other until its title has been sorted with titles / save-titles,
+and towards that target from then on (session_target)."""
 import csv, json, os, re, subprocess, sys, urllib.request
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -47,7 +51,7 @@ sys.dont_write_bytecode = True  # no __pycache__ folder next to the scripts
 from common import (AREAS, BASE, PRIVATE_DIRS, REPO_SUBJECTS, SETTINGS, TERM_FOLDER, UNI_DIRS,
                     WORK_DIR, WORK_PROJECTS, area_order, classify, iso, keep_from, local_date,
                     target)
-from export import BREAK_MIN, CSV, FLAT_MIN
+from export import BREAK_MIN, CSV, FLAT_MIN, SESSIONS
 import activitywatch
 
 WEEKS = os.path.join(BASE, "weeks")
@@ -152,8 +156,9 @@ def distribute(spans):
     return total, share
 
 
-def claude_spans(start_date, end_date):
-    """[(start, end, (area, project))] in local time, assigned to the day of the end."""
+def claude_rows(start_date, end_date):
+    """[(start, end, area, project, session)] of claude-activity.csv in local time, assigned to
+    the day of the end. session is the id of a session outside the known folders, else ""."""
     rows = []
     if os.path.exists(CSV):
         with open(CSV, newline="", encoding="utf-8") as fh:
@@ -162,9 +167,55 @@ def claude_spans(start_date, end_date):
                 if not end or not start_date <= end.date() <= end_date:
                     continue
                 start = local(r.get("start_utc")) if r.get("start_utc") else None
-                rows.append((start or end - timedelta(minutes=FLAT_MIN), end,
-                             (r.get("area") or "Other", r.get("project") or "(unknown)")))
+                rows.append((start or end - timedelta(minutes=FLAT_MIN), end, r.get("area") or "Other",
+                             r.get("project") or "(unknown)", r.get("session") or ""))
     return rows
+
+
+def session_titles():
+    """{session id: title} of the Claude sessions outside the known folders (sessions.csv, which
+    export.py keeps)."""
+    try:
+        with open(SESSIONS, newline="", encoding="utf-8") as fh:
+            return {r["session"]: r.get("title") or "" for r in csv.DictReader(fh) if r.get("session")}
+    except (OSError, KeyError):
+        return {}
+
+
+def session_target(title, decisions):
+    """Where the time of a Claude session outside the known folders goes: the (area, project) its
+    title was sorted to with titles / save-titles, exactly like a window title. None while the
+    title is unsorted, and for "none", "context" and "Other": the session then stays where its
+    folder put it (Other)."""
+    decision = decisions.get(title, ("", ""))[1] if title else ""
+    if not decision or decision in ("none", "context"):
+        return None
+    t = target(decision)
+    return t if t[0] in AREAS and t[0] != "Other" else None
+
+
+def claude_spans(start_date, end_date):
+    """[(start, end, (area, project))] in local time, assigned to the day of the end. A session
+    outside the known folders counts towards what its title was sorted to (session_target)."""
+    titles, decisions = session_titles(), activitywatch.load_decisions()
+    rows = []
+    for s, e, area, project, session in claude_rows(start_date, end_date):
+        t = session_target(titles.get(session), decisions) if session else None
+        rows.append((s, e, t or (area, project)))
+    return rows
+
+
+def unsorted_sessions(start_date, end_date):
+    """{title: (folder, [(start, end)])} of the Claude sessions outside the known folders that
+    were active in the period and whose title has not been sorted yet. Sessions the Claude app
+    has not named yet are left out, and so are those in the folder of these scripts."""
+    titles, decisions = session_titles(), activitywatch.load_decisions()
+    found = {}
+    for s, e, area, project, session in claude_rows(start_date, end_date):
+        title = titles.get(session) if session else None
+        if title and title not in decisions and area == "Other" and project != "Weekly review":
+            found.setdefault(title, (project, []))[1].append((s, e))
+    return found
 
 
 def merge(intervals):
@@ -332,7 +383,8 @@ def section_working_time(start_date, end_date, is_month):
         f"writing), gaps over {BREAK_MIN} min count as a flat {FLAT_MIN} min; apps = time in the active window while "
         "you were at the computer, assigned by app, project or file name and by the titles sorted with review.py "
         "titles (generic ones like ChatGPT go to the course or activity around them). Windows of the Claude app only "
-        "count via Claude Code and the chats, simultaneous time only counts once._"]
+        "count via Claude Code and the chats, simultaneous time only counts once. A Claude Code session outside "
+        "your project folders counts towards what its title was sorted to, and as Other until then._"]
     return z
 
 
@@ -689,8 +741,30 @@ def course_subject(title):
 
 
 STRAVA_JS = """// Strava activities __FROM__ to __TO__ - pass the result to review.py unchanged
-const from = "__FROM__", to = "__TO__", out = [];
+// (and the runs since __RUNS_FROM__ that have a pulse recording, for the running trend)
+const from = "__FROM__", to = "__TO__", runsFrom = "__RUNS_FROM__", out = [];
 const day = m => new Date(m.start_date_local_raw * 1000).toISOString().slice(0, 10);
+// Pulse of a run from its recording: average pulse and heartbeats per km over the stretches in
+// motion that have a pulse reading ({} without one, or with less than 10 minutes or 1 km of it)
+const pulse = async id => {
+  try {
+    const r = await fetch(`/activities/${id}/streams?stream_types[]=time&stream_types[]=distance` +
+      "&stream_types[]=heartrate&stream_types[]=moving",
+      {headers: {Accept: "application/json", "X-Requested-With": "XMLHttpRequest"}});
+    if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) return {};
+    const s = await r.json(), t = s.time || [], d = s.distance || [], hr = s.heartrate || [], mv = s.moving || [];
+    let beats = 0, secs = 0, metres = 0;
+    for (let i = 1; i < t.length; i++) {
+      const dt = t[i] - t[i - 1];
+      if (dt <= 0 || dt > 30 || (mv.length && !mv[i]) || !hr[i] || !hr[i - 1]) continue;
+      beats += (hr[i] + hr[i - 1]) / 2 * dt / 60; secs += dt; metres += d[i] - d[i - 1];
+    }
+    if (secs < 600 || metres < 1000) return {};
+    return {hr: Math.round(beats / (secs / 60)), beats_km: Math.round(beats / (metres / 1000)),
+            hr_min: Math.round(secs / 6) / 10, hr_km: Math.round(metres / 10) / 100};
+  } catch (e) { return {}; }
+};
+let runs = 0;
 for (let page = 1; page <= 30; page++) {
   const r = await fetch(`/athlete/training_activities?new_activity_only=false&page=${page}`,
     {headers: {Accept: "application/json", "X-Requested-With": "XMLHttpRequest"}});
@@ -701,7 +775,15 @@ for (let page = 1; page <= 30; page++) {
   const j = await r.json(), ms = j.models || [];
   for (const m of ms) {
     const d = day(m);
-    if (d < from || d > to) continue;
+    if (d > to || d < runsFrom) continue;
+    const run = /run/i.test(m.sport_type || "");
+    if (d < from && !run) continue;
+    // A run also says whether it was on a treadmill and, with a pulse recording, what it cost
+    const extra = run && runs++ < 24 ? {treadmill: !!m.trainer, ...(await pulse(m.id))} : {};
+    if (d < from) {  // an older run: only needed for the trend
+      if (extra.beats_km) out.push({date: d, sport: m.activity_type_display_name, ...extra});
+      continue;
+    }
     const exercises = [];  // Hevy description: [exercise, heaviest kg, reps with it, working sets]
     for (const block of (m.description || "").split(/\\n\\s*\\n/)) {
       const [name, ...rows] = block.trim().split("\\n");
@@ -715,12 +797,16 @@ for (let page = 1; page <= 30; page++) {
       exercises.push([name.trim(), best ? best[0] : null, best ? best[1] : null, sets.length]);
     }
     out.push({date: d, sport: m.activity_type_display_name, title: m.name, min: Math.round(m.elapsed_time_raw / 60),
-              km: Math.round((m.distance_raw || 0) / 10) / 100, elev_m: Math.round(m.elevation_gain_raw || 0), exercises});
+              km: Math.round((m.distance_raw || 0) / 10) / 100, elev_m: Math.round(m.elevation_gain_raw || 0), exercises,
+              ...extra});
   }
-  if (!ms.length || page * (j.perPage || 20) >= j.total || day(ms[ms.length - 1]) < from) break;
+  if (!ms.length || page * (j.perPage || 20) >= j.total || day(ms[ms.length - 1]) < runsFrom) break;
 }
 out
 """
+RUN_TREND_DAYS = 120  # the Strava query reads the runs of this many days before the end of the period
+RUN_TREND = 4  # the running trend compares the median of the last 4 runs with the 4 before
+RUN_SAME = 3  # a change of that median under this many percent counts as "about the same"
 
 
 def number(x):
@@ -781,6 +867,98 @@ def heaviest_sets(acts):
     return best
 
 
+def pace_text(minutes, km):
+    """27.5 min for 4.32 km -> "6:22 /km"."""
+    if not km or not minutes:
+        return "–"
+    seconds = round(minutes * 60 / km)
+    return f"{seconds // 60}:{seconds % 60:02d} /km"
+
+
+def runs(strava, until):
+    """[(date, activity)] of the runs in the Strava result up to a day, oldest first. A run has
+    "treadmill"; with a pulse recording also "hr" (average pulse), "beats_km" (heartbeats per km)
+    and "hr_min" / "hr_km" (time and distance of the stretches both were taken from)."""
+    out = []
+    for a in strava or []:
+        if not isinstance(a, dict) or "treadmill" not in a:
+            continue
+        try:
+            d = date.fromisoformat(str(a["date"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if d <= until:
+            out.append((d, a))
+    return sorted(out, key=lambda da: da[0])
+
+
+def beats_km(a):
+    """Heartbeats per km of a run, or None without a pulse recording."""
+    try:
+        value = float(a.get("beats_km"))
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def median(values):
+    v = sorted(values)
+    return (v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2
+
+
+def running_part(start_date, end_date, strava):
+    """Lines on the running performance: pace, pulse and heartbeats per km of each run of the
+    period, and the trend of the heartbeats per km (the latest runs against the ones before them),
+    outdoor and treadmill apart. [] if the period has no run."""
+    all_runs = runs(strava, end_date)
+    now = [(d, a) for d, a in all_runs if d >= start_date]
+    if not now:
+        return []
+    where = lambda a: "Treadmill" if a.get("treadmill") else "Outdoor"
+    number_of = lambda a, key: float(a.get(key) or 0)
+    z = ["", "### Running: heartbeats per km", "",
+         "Heartbeats per km = average pulse × pace: how many heartbeats one kilometre costs. Lower is better; it "
+         "falls when you run the same pace with a lower pulse, or faster with the same pulse. Pulse and pace come "
+         "from the stretches in motion that have a pulse reading.", ""]
+    with_pulse = [(d, a) for d, a in now if beats_km(a)]
+    if with_pulse:
+        z += ["| Day | Where | Distance | Pace | Pulse | Beats per km |", "|---|---|---:|---:|---:|---:|"]
+        for d, a in with_pulse:
+            z.append(f"| {short_day(d)} | {where(a)} | {km_text(number_of(a, 'km') or number_of(a, 'hr_km'))} | "
+                     f"{pace_text(number_of(a, 'hr_min'), number_of(a, 'hr_km'))} | {round(number_of(a, 'hr'))} | "
+                     f"{round(beats_km(a))} |")
+        z.append("")
+    if len(now) > len(with_pulse):
+        z += [f"{len(now) - len(with_pulse)} run(s) of this period have no pulse recording and are left out here.", ""]
+
+    def group(part):
+        days = (short_day(part[0][0]) if part[0][0] == part[-1][0]
+                else f"{short_day(part[0][0])} – {short_day(part[-1][0])}")
+        return f"{round(median([v for _, v in part]))} ({len(part)} run{'s' if len(part) != 1 else ''}, {days})"
+
+    lines = []
+    for kind in ("Outdoor", "Treadmill"):
+        series = [(d, beats_km(a)) for d, a in all_runs if where(a) == kind and beats_km(a)]
+        if not series:
+            continue
+        n = min(RUN_TREND, len(series) // 2)
+        if n < 3:
+            lines.append(f"| {kind} | {group(series)} | – | too few runs with a pulse for a trend yet |")
+            continue
+        late, early = series[-n:], series[-2 * n:-n]
+        pct = (median([v for _, v in late]) / median([v for _, v in early]) - 1) * 100
+        verdict = "about the same" if abs(pct) < RUN_SAME else ("better" if pct < 0 else "worse")
+        lines.append(f"| {kind} | {group(late)} | {group(early)} | {'+' if pct >= 0 else '−'}{abs(pct):.1f} %: {verdict} |")
+    if lines:
+        z += [f"Trend up to {short_day(end_date)} (median heartbeats per km of the latest runs against the runs "
+              f"before them, from the last {RUN_TREND_DAYS} days):", "",
+              "| Where | Latest runs | Runs before | Change |", "|---|---:|---:|---|"] + lines
+        z += ["", "_Outdoor and treadmill are kept apart: on a treadmill the watch only estimates the distance. "
+              f"Single runs differ by a few percent (sleep, heat, breaks), so read the trend and not one run; under "
+              f"{RUN_SAME} % the change counts as about the same._"]
+    return z
+
+
 def section_sport(start_date, end_date, strava):
     z = ["## Sport (Strava)", ""]
     if strava is None:
@@ -832,7 +1010,7 @@ def section_sport(start_date, end_date, strava):
                         if len(entries) > 1 else "")
             z.append(f"| {cell(name)} | {len(entries)} | {sum(e[3] for e in entries)} | "
                      f"{set_text(best[1], best[2]) + ' (' + short_day(best[0]) + ')' if best else '–'} | {progress} |")
-    return z
+    return z + running_part(start_date, end_date, strava)
 
 
 # ---------- Comparison ----------
@@ -1232,23 +1410,27 @@ PENDING = os.path.join(BASE, "titles-pending.json")  # number -> title of the la
 
 
 def titles(kind, value=None, today=None):
-    """Prints the window titles of a period that no rule could assign, or only to an area (at
-    least TITLE_MIN seconds each, browser pages such as web searches from BROWSER_TITLE_MIN), with
-    the course running at that time and what you did around it, so Claude can sort them. Each
-    gets a number for save-titles (titles can be very long)."""
+    """Prints what Claude should sort for a period: the window titles that no rule could assign,
+    or only to an area (at least TITLE_MIN seconds each, browser pages such as web searches from
+    BROWSER_TITLE_MIN), and the Claude sessions outside your project folders, by the title the
+    Claude app shows for them (also those of the period before, which the comparison shows). Each
+    comes with the course running at that time and what you did around it, and gets a number for
+    save-titles (titles can be very long)."""
     today = today or date.today()
     start_date, end_date, label, _ = period(kind, value, today)
+    first = previous_period(kind, start_date)[0]
+    problem = None
     try:
         aw = activitywatch.spans(start_date, end_date)
     except Exception as e:
-        print(f"ActivityWatch not reachable ({type(e).__name__}): nothing to sort.")
-        return
-    courses = course_times(start_date, end_date)
-    known = [(s, e, k) for s, e, k in claude_spans(start_date, end_date)]
+        aw = {"assigned": [], "titles": {}, "general": {}}
+        problem = f"ActivityWatch not reachable ({type(e).__name__}): no window titles to sort."
+    courses = course_times(first, end_date)
+    known = [(s, e, k) for s, e, k in claude_spans(first, end_date)]
     known += [(s, e, k) for s, e, k, _ in aw["assigned"]]
-    known += chat_spans(start_date, end_date)[0]
+    known += chat_spans(first, end_date)[0]
 
-    def rows(found):
+    def rows(found, known=known):
         out = []
         for (app, title), sp in found.items():
             seconds = sum((e - s).total_seconds() for s, e in sp)
@@ -1264,18 +1446,27 @@ def titles(kind, value=None, today=None):
                     around["/".join(k)] += (e - s).total_seconds()
             top = lambda d: ", ".join(k for k, _ in sorted(d.items(), key=lambda kv: -kv[1])[:2]) or "–"
             out.append((seconds, title, app, {s.date() for s, _ in sp}, top(during), top(around)))
-        return sorted(out, key=lambda r: -r[0])
+        return sorted(out, key=lambda r: (-r[0], r[1]))  # the same order on every run
 
     unassigned, general = rows(aw["titles"]), rows(aw["general"])
-    print(f"# Window titles to sort · {label}\n")
-    if not unassigned and not general:
+    # A session's own time and other unsorted sessions say nothing about where it belongs
+    sessions = rows({(folder, title): sp for title, (folder, sp) in unsorted_sessions(first, end_date).items()},
+                    [x for x in known if x[2][0] != "Other"])
+    print(f"# Titles to sort · {label}\n")
+    if problem:
+        print(problem + "\n")
+    if not unassigned and not general and not sessions:
         print("Nothing to sort.")
         return
     pending = {}
-    for heading, found in (("Not assigned", unassigned), ("Only assigned to an area (give the subject or project if it is clear)", general)):
+    for heading, column, found in (
+            ("Not assigned", "App", unassigned),
+            ("Only assigned to an area (give the subject or project if it is clear)", "App", general),
+            ("Claude sessions outside your project folders (their time counts as Other until they are sorted)",
+             "Folder", sessions)):
         if not found:
             continue
-        print(f"## {heading}\n\n| No. | Title | App | Time | Days | During a course | Around it |\n|---|---|---|---:|---|---|---|")
+        print(f"## {heading}\n\n| No. | Title | {column} | Time | Days | During a course | Around it |\n|---|---|---|---:|---|---|---|")
         for seconds, title, app, ds, during, around in found:
             n = str(len(pending) + 1)
             pending[n] = title
@@ -1450,7 +1641,9 @@ if __name__ == "__main__":
     elif a[:1] == ["strava-query"] and len(a) >= 2 and a[1] in ("week", "month"):
         start_date, end_date, _, _ = period(a[1], a[2] if len(a) > 2 else None, date.today())
         start_date = previous_period(a[1], start_date)[0]  # the previous period too, for the comparison
-        print(STRAVA_JS.replace("__FROM__", start_date.isoformat()).replace("__TO__", end_date.isoformat()))
+        runs_from = min(start_date, end_date - timedelta(days=RUN_TREND_DAYS))  # older runs for the trend
+        print(STRAVA_JS.replace("__FROM__", start_date.isoformat()).replace("__TO__", end_date.isoformat())
+              .replace("__RUNS_FROM__", runs_from.isoformat()))
     elif a[:1] == ["titles"] and len(a) >= 2 and a[1] in ("week", "month"):
         titles(a[1], a[2] if len(a) > 2 else None)
     elif a == ["save-titles"]:

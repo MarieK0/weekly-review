@@ -1,6 +1,7 @@
 # Personal data stays on the Mac only
 settings.json
 claude-activity.csv
+sessions.csv
 chats.csv
 chat-activity.csv
 chats-pending.json

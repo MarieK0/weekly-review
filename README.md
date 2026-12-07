@@ -23,7 +23,7 @@ Both reviews use the same layout, so they are quick to scan:
 | **Overview** | A few sentences on how the period went and a small table with the active time per area. |
 | **💼 Work** | A table per project (active time, days, commits) and what moved forward, summarised from your commit messages. |
 | **🎓 Uni** | A table per subject: active time at the computer, hours of your timetable and both together, plus a line on what happened in each subject. |
-| **🏠 Private** | Private projects (e.g. a hobby website) and, as **🏃 Sport**, your Strava activities: sessions, time and distance per sport; for the gym (logged with [Hevy](https://www.hevyapp.com/) and synced to Strava) the workouts, working sets and exercises that got heavier. |
+| **🏠 Private** | Private projects (e.g. a hobby website) and, as **🏃 Sport**, your Strava activities: sessions, time and distance per sport; for the gym (logged with [Hevy](https://www.hevyapp.com/) and synced to Strava) the workouts, working sets and exercises that got heavier. Runs with a pulse recording also get pace, pulse and heartbeats per km, with a trend. |
 | **💡 Notable** | One or two observations, e.g. very long days, a lot of work after midnight, subjects that were left lying, or apps that could not be assigned. |
 | **📈 Compared with last week / month** | At the very end: a compact table with last period, this period and the change (▲/▼) for every area, commits and sport, plus two or three sentences on what changed most. |
 
@@ -102,14 +102,14 @@ that reads the file from your Mac:
 
 | Source | What is used | Needed for |
 |---|---|---|
-| Claude Code | Local transcripts in `~/.claude/projects`: only timestamps and the project folder, no content | Active hours with Claude |
+| Claude Code | Local transcripts in `~/.claude/projects`: only timestamps, the project folder and, for sessions outside your folders, the title the Claude app shows; no content | Active hours with Claude |
 | [ActivityWatch](https://activitywatch.net/) | Active app and window title while you are at the computer | Hours in other apps (IDEs, Office, browser …) |
 | ONLYOFFICE | Its list of recently opened documents | Assigning Office time to the right folder |
 | claude.ai | Titles of your recent chats and the times of the messages, no content (read in the Claude app's built-in browser) | Chats per area and active hours in chats |
 | Git and GitHub | Your commits in local repos; commits, PRs and issues via the `gh` CLI | What moved forward per project |
 | Study folders | Files changed in the period | Uni activity per subject |
 | Timetable | Your personal iCal link | Attendance hours per course |
-| Strava | Your activities, read in the Claude app's built-in browser during the review | Sport and gym exercises |
+| Strava | Your activities and, for runs, the pulse recording, read in the Claude app's built-in browser during the review | Sport, gym exercises and running performance |
 
 Each source is optional; whatever is not set up is skipped.
 
@@ -135,12 +135,30 @@ Each source is optional; whatever is not set up is skipped.
   web search and the pages opened from it) counts too. Titles that say nothing by themselves,
   like "ChatGPT", get the course running at that moment or what you did right before or after.
   Leisure (messengers, social media, videos) stays "unassigned" and does not count.
+- **Claude sessions outside your folders:** a session of the Claude app without a project folder,
+  or in a folder no rule knows, counts as Other at first. Claude sorts these sessions by their
+  title in the same step as the window titles (`review.py titles` lists them, `sessions.csv`
+  keeps the titles), and from then on their time counts towards that project or subject.
 - **Uni totals:** if you are active on your laptop during a timetable course, that time is
   already part of the timetable hours, so the Uni total counts it only once.
 - **Areas and projects** come from the folder you work in: your work folder, study folders
   (one subject per subfolder) and private folders, all set in `settings.json`.
 - Simultaneous time (two Claude sessions, Claude Code and a chat, or Claude Code and an IDE) only
   counts once.
+
+## Running performance
+
+For every run with a pulse recording the review shows **heartbeats per km** (average pulse ×
+pace): how many heartbeats one kilometre costs. Lower is better. The number falls when you run
+the same pace with a lower pulse, or faster with the same pulse, so it shows progress that pace
+alone would miss. Pulse and pace are taken from the stretches in motion that have a pulse
+reading, from the recording of the run on Strava.
+
+The trend compares the median of the last 4 runs with the 4 before them (from the last 120
+days; 3 against 3 while there are fewer than 8 runs, and no trend under 6), outdoor and
+treadmill runs apart: on a treadmill the watch only estimates the distance.
+Single runs differ by a few percent (sleep, heat, breaks), so a change under 3 % counts as
+"about the same".
 
 ## Requirements
 
@@ -194,16 +212,17 @@ To check everything, run `python3 review.py data week` and read the output.
 | `timetable_subjects` | Course code → subject, e.g. `{"DB": "Databases"}` counts the course `07_DB2VO` as Databases. Courses without a match get their own row. |
 | `context_default` | Optional `"Area"` or `"Area/Project"` for generic titles like "ChatGPT" when no course or other activity is around them, e.g. `"Uni"`. Without it, that time stays unassigned. |
 
-Everything else falls into Other, named after its top folder in your home directory.
+Everything else falls into Other, named after its top folder in your home directory. A Claude
+session there is sorted by its title, see "How the hours are counted".
 
 ## Files
 
 | File | Purpose |
 |---|---|
 | `common.py` | Settings and the mapping from folders to area and project. |
-| `export.py` | Hourly: writes the spans in which you were active in Claude Code to `claude-activity.csv` and records which documents were opened in ONLYOFFICE (`documents.csv`). |
+| `export.py` | Hourly: writes the spans in which you were active in Claude Code to `claude-activity.csv`, remembers the titles of sessions outside your folders (`sessions.csv`) and records which documents were opened in ONLYOFFICE (`documents.csv`). |
 | `activitywatch.py` | Reads app and window activity from ActivityWatch and assigns it. |
-| `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), `strava-query` builds the Strava query, `titles` and `save-titles` sort window titles (decisions in `titles.csv`), `chat-query`, `save-chats`, `sort-chats` and `projects` are used by the chat log task (times in `chat-activity.csv`, days and areas in `chats.csv`), `cleanup` deletes old data. |
+| `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), `strava-query` builds the Strava query, `titles` and `save-titles` sort window titles and Claude sessions outside your folders (decisions in `titles.csv`), `chat-query`, `save-chats`, `sort-chats` and `projects` are used by the chat log task (times in `chat-activity.csv`, days and areas in `chats.csv`), `cleanup` deletes old data. |
 | `tasks/` | Prompts of the three scheduled tasks. |
 
 ## Privacy and cleanup
@@ -213,9 +232,12 @@ timetable link and, in the Claude app's browser, Strava and claude.ai. Your data
 (`settings.json`, the CSVs, `weeks/`, `months/`) are in `.gitignore`.
 
 - No message or chat content is stored, only times, folder names, chat titles (with the id
-  claude.ai gives a chat) and the window titles Claude sorted (`titles.csv`). The chat log reads
+  claude.ai gives a chat), the window titles Claude sorted (`titles.csv`) and the titles of Claude
+  sessions outside your project folders (`sessions.csv`). The chat log reads
   the times of the messages in the browser and never passes on their text.
-- Strava activities are read during the review and never written to disk.
+- Strava activities are read during the review and never written to disk. Of a run's pulse
+  recording only summary numbers leave the browser: the average pulse, the heartbeats per km
+  and the time and distance they were measured over.
 - The CSVs (including `titles.csv`) and ActivityWatch entries keep only the current and the two
   previous months (enough for the monthly review to compare the past month with the one before).
 - The reviews are saved as Markdown in `weeks/` and `months/`. A weekly review is deleted a week

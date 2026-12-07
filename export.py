@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exports the time spans in which YOU were active in Claude Code (no content) to
 claude-activity.csv next to this script.
-Columns: start_utc, end_utc, area, project
+Columns: start_utc, end_utc, area, project, session
 
 Active time = the span leading up to each of your messages (or answers to Claude's questions),
 counted from the moment it was your turn:
@@ -14,6 +14,9 @@ counted from the moment it was your turn:
 - Automated runs (scheduled tasks) and system messages do not count.
 - Area is Work, Uni, Private or Other (see common.py); for Uni the project is the subject.
 - Worktrees count towards their main project, sessions without a folder towards "(no project folder)".
+- A session outside the known folders (area Other) also gets its id in the column "session", and
+  sessions.csv remembers the title the Claude app shows for it. review.py lists those titles for
+  sorting, like window titles, and then counts the session towards what its title was sorted to.
 - The CSV keeps only the current and the two previous months; the monthly review compares
   the past month with the one before and needs no more. Older rows are removed on every run.
 - Until then rows are kept even if Claude has already deleted the transcript.
@@ -27,6 +30,7 @@ from common import BASE, HOME, classify, iso, local_date, parse_time, keep_from
 
 TRANSCRIPTS = os.path.join(HOME, ".claude", "projects")
 CSV = os.path.join(BASE, "claude-activity.csv")
+SESSIONS = os.path.join(BASE, "sessions.csv")  # title of each Claude session outside the known folders
 DOCUMENTS = os.path.join(BASE, "documents.csv")  # when which document was opened in ONLYOFFICE
 ONLYOFFICE_RECENTS = os.path.join(HOME, "Library", "Application Support", "asc.onlyoffice.ONLYOFFICE", "recents.xml")
 BREAK_MIN = 30
@@ -64,11 +68,13 @@ def is_yours(e, tool_names):
 
 
 def active_spans():
-    """Returns ({end_utc: (start_utc, area, project)}, all timestamps of user/attachment entries)."""
-    spans, seen = {}, set()
+    """Returns ({end_utc: (start_utc, area, project, session)}, all timestamps of user/attachment
+    entries, {session: title}). session is the id of a session outside the known folders (area
+    Other) and "" for all others; the title is the one the Claude app shows for that session."""
+    spans, seen, titles = {}, set(), {}
     pause, flat = timedelta(minutes=BREAK_MIN), timedelta(minutes=FLAT_MIN)
     for f in glob.glob(os.path.join(TRANSCRIPTS, "*", "*.jsonl")):
-        entries = []
+        entries, title, session = [], "", os.path.splitext(os.path.basename(f))[0]
         try:
             with open(f, encoding="utf-8", errors="ignore") as fh:
                 for line in fh:
@@ -76,6 +82,10 @@ def active_spans():
                         e = json.loads(line)
                     except Exception:
                         continue
+                    if not isinstance(e, dict):
+                        continue
+                    if e.get("type") == "custom-title" and isinstance(e.get("customTitle"), str):
+                        title = e["customTitle"].strip() or title  # the last one is the current title
                     t = parse_time(e.get("timestamp")) if e.get("timestamp") else None
                     if t and t.tzinfo:
                         entries.append((t, e))
@@ -106,9 +116,33 @@ def active_spans():
                 # The same message can appear twice (e.g. in resumed sessions): keep the longer span
                 old = spans.get(e["timestamp"])
                 if not old or iso(start) < old[0]:
-                    spans[e["timestamp"]] = (iso(start), *classify(cwd))
+                    area, project = classify(cwd)
+                    spans[e["timestamp"]] = (iso(start), area, project, session if area == "Other" else "")
+                    if area == "Other" and title:
+                        titles[session] = title
                 mine_last = t
-    return spans, seen
+    return spans, seen, titles
+
+
+def remember_sessions(titles, alive):
+    """Keeps sessions.csv (session, title) for the sessions outside the known folders that still have
+    rows in claude-activity.csv. A title survives the deletion of its transcript; a newer title of a
+    session that still exists replaces the old one."""
+    known = {}
+    if os.path.exists(SESSIONS):
+        try:
+            with open(SESSIONS, newline="", encoding="utf-8") as fh:
+                known = {r["session"]: r.get("title") or "" for r in csv.DictReader(fh) if r.get("session")}
+        except (OSError, KeyError):
+            known = {}
+    rows = {s: t for s, t in {**known, **titles}.items() if s in alive and t}
+    if rows != known:
+        tmp = SESSIONS + ".tmp"
+        with open(tmp, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["session", "title"])
+            w.writerows(sorted(rows.items()))
+        os.replace(tmp, SESSIONS)
 
 
 def remember_documents(today):
@@ -144,7 +178,7 @@ def remember_documents(today):
 def main(today=None):
     today = today or date.today()
     remember_documents(today)
-    new, seen = active_spans()
+    new, seen, titles = active_spans()
 
     # Keep old rows whose transcript no longer exists
     rows = {}
@@ -156,18 +190,19 @@ def main(today=None):
                 end, start = r["end_utc"], r.get("start_utc") or r["end_utc"]
                 if end in seen:
                     continue  # transcript still exists: recalculated above
-                rows[end] = (start, r.get("area") or "Other", r.get("project") or "")
+                rows[end] = (start, r.get("area") or "Other", r.get("project") or "", r.get("session") or "")
     rows.update(new)
 
     cutoff = keep_from(today)
-    keep = sorted((s, end, a, p) for end, (s, a, p) in rows.items()
+    keep = sorted((s, end, a, p, session) for end, (s, a, p, session) in rows.items()
                   if (local_date(end) or date.min) >= cutoff)
     tmp = CSV + ".tmp"
     with open(tmp, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["start_utc", "end_utc", "area", "project"])
+        w.writerow(["start_utc", "end_utc", "area", "project", "session"])
         w.writerows(keep)
     os.replace(tmp, CSV)
+    remember_sessions(titles, {r[4] for r in keep if r[4]})
 
 
 if __name__ == "__main__":
