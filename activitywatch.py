@@ -4,7 +4,8 @@ active in and when, and maps that to an area and project or subject.
 Only time in which you were at the computer counts (ActivityWatch status "not-afk").
 
 Mapping, in this order:
-1. Claude does not count here; that already comes from Claude Code (export.py).
+1. Claude does not count here; that already comes from Claude Code (export.py) and from the
+   claude.ai chat log (review.py save-chats).
 2. File, folder or project names in the window title (IDEs, Preview, Finder, ...) -> the folder
    they are in (study, work and private folders from settings.json). ONLYOFFICE shows no file
    name in its title; there the document you opened last before counts (documents.csv,

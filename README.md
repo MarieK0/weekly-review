@@ -7,7 +7,7 @@ collected on your Mac. Four parts work together:
 |---|---|---|
 | **Weekly review** | Mondays 8:00 | Claude writes a review of the past week, split into Work, Uni and Private with a comparison with the week before at the end, and saves it in `weeks/`. A chat task can show it to you (see below). |
 | **Monthly review** | 1st of the month, 8:00 | The same for the past month in `months/`, with weekly trends, a list of work hours per day and a comparison with the month before. |
-| **Chat log** | daily 0:00 | Notes the date and title of your claude.ai chats, so they still count after you delete them. |
+| **Chat log** | daily 0:00 | Notes when you were active in your claude.ai chats and their titles (no content), so they still count after you delete them. |
 | **Activity export** | hourly (cron) | Saves when you were active in Claude Code, before Claude Code deletes old transcripts, and cleans up old data. |
 
 The reviews run as scheduled tasks in the [Claude desktop app](https://claude.ai/download). The
@@ -105,7 +105,7 @@ that reads the file from your Mac:
 | Claude Code | Local transcripts in `~/.claude/projects`: only timestamps and the project folder, no content | Active hours with Claude |
 | [ActivityWatch](https://activitywatch.net/) | Active app and window title while you are at the computer | Hours in other apps (IDEs, Office, browser …) |
 | ONLYOFFICE | Its list of recently opened documents | Assigning Office time to the right folder |
-| claude.ai | Titles of your recent chats (read in the Claude app's built-in browser) | Chats per area |
+| claude.ai | Titles of your recent chats and the times of the messages, no content (read in the Claude app's built-in browser) | Chats per area and active hours in chats |
 | Git and GitHub | Your commits in local repos; commits, PRs and issues via the `gh` CLI | What moved forward per project |
 | Study folders | Files changed in the period | Uni activity per subject |
 | Timetable | Your personal iCal link | Attendance hours per course |
@@ -119,6 +119,12 @@ Each source is optional; whatever is not set up is skipped.
   (you were reading, testing and writing). If you write while Claude is still working, the time
   since your previous message counts. Gaps over 30 minutes count as a flat 5 minutes. Time in
   which Claude worked on its own does not count, and scheduled runs do not count either.
+- **claude.ai chats:** the same rule, from the times of the messages: for each of your messages
+  the time since Claude's reply, gaps over 30 minutes as a flat 5 minutes. It does not matter
+  where you chatted (Claude app, website or phone). A chat counts as working time if its title
+  puts it in Uni, Work or one of your private projects; other private chats and unclear ones
+  are listed in the review with their time, but add no hours. Windows of the Claude app itself
+  are not counted, they would double Claude Code and the chats.
 - **Other apps:** time in the active window while you were at the computer. It is assigned by
   project or file names in the window title, by app rules and by keywords (see `settings.json`).
 - **Studying in the browser and elsewhere:** window titles that no rule matches (lecture slides
@@ -133,7 +139,8 @@ Each source is optional; whatever is not set up is skipped.
   already part of the timetable hours, so the Uni total counts it only once.
 - **Areas and projects** come from the folder you work in: your work folder, study folders
   (one subject per subfolder) and private folders, all set in `settings.json`.
-- Simultaneous time (two Claude sessions, or Claude Code and an IDE) only counts once.
+- Simultaneous time (two Claude sessions, Claude Code and a chat, or Claude Code and an IDE) only
+  counts once.
 
 ## Requirements
 
@@ -196,7 +203,7 @@ Everything else falls into Other, named after its top folder in your home direct
 | `common.py` | Settings and the mapping from folders to area and project. |
 | `export.py` | Hourly: writes the spans in which you were active in Claude Code to `claude-activity.csv` and records which documents were opened in ONLYOFFICE (`documents.csv`). |
 | `activitywatch.py` | Reads app and window activity from ActivityWatch and assigns it. |
-| `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), `strava-query` builds the Strava query, `titles` and `save-titles` sort window titles (decisions in `titles.csv`), `save-chats` and `projects` are used by the chat log task, `cleanup` deletes old data. |
+| `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), `strava-query` builds the Strava query, `titles` and `save-titles` sort window titles (decisions in `titles.csv`), `chat-query`, `save-chats`, `sort-chats` and `projects` are used by the chat log task (times in `chat-activity.csv`, days and areas in `chats.csv`), `cleanup` deletes old data. |
 | `tasks/` | Prompts of the three scheduled tasks. |
 
 ## Privacy and cleanup
@@ -205,8 +212,9 @@ Everything stays on your Mac; the only network requests go to GitHub (via `gh`),
 timetable link and, in the Claude app's browser, Strava and claude.ai. Your data files
 (`settings.json`, the CSVs, `weeks/`, `months/`) are in `.gitignore`.
 
-- No message or chat content is stored, only times, folder names, chat titles and the window
-  titles Claude sorted (`titles.csv`).
+- No message or chat content is stored, only times, folder names, chat titles (with the id
+  claude.ai gives a chat) and the window titles Claude sorted (`titles.csv`). The chat log reads
+  the times of the messages in the browser and never passes on their text.
 - Strava activities are read during the review and never written to disk.
 - The CSVs (including `titles.csv`) and ActivityWatch entries keep only the current and the two
   previous months (enough for the monthly review to compare the past month with the one before).
@@ -217,6 +225,7 @@ timetable link and, in the Claude app's browser, Strava and claude.ai. Your data
 
 ## Caveats
 
-- It reads Claude Code's local transcripts and Strava's internal web endpoint; both can change
-  without notice.
+- It reads Claude Code's local transcripts and the internal web endpoints of Strava and
+  claude.ai; all of them can change without notice. If claude.ai's change, the chat log reports
+  an error or finds no chats, and the reviews carry on without chat times.
 - Paths for ONLYOFFICE assume macOS.

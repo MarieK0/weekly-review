@@ -8,7 +8,11 @@ Usage:
                                            with --strava - the result of the Strava query is
                                            read from stdin
   review.py data month [YYYY-MM] [--strava -]   the same for a month (default: previous month)
-  review.py save-chats < chats.json        add claude.ai chats to the chat log (chats.csv)
+  review.py chat-query [days]              JavaScript that reads title and message times of the
+                                           chats of the last days (default 7) on claude.ai
+  review.py save-chats < result.json       stores the result: when you were active in each chat
+                                           (chat-activity.csv, chats.csv); lists chats without area
+  review.py sort-chats < areas.json        remembers the area and subject of those chats
   review.py projects                       known work projects, subjects and private folders
                                            (helps the chat log task to assign chats)
   review.py titles week|month [..]          window titles of the period that no rule could
@@ -17,9 +21,9 @@ Usage:
   review.py cleanup                        deletes what is no longer needed
 
 Sources: claude-activity.csv (from export.py), ActivityWatch (apps on the Mac, see
-activitywatch.py), chats.csv (claude.ai), Git and GitHub, changed files in the study folders,
-the timetable (iCal link in settings.json) and Strava (only read during the review, never
-stored). Anything that is not set up is skipped.
+activitywatch.py), chats.csv and chat-activity.csv (claude.ai), Git and GitHub, changed files in
+the study folders, the timetable (iCal link in settings.json) and Strava (only read during the
+review, never stored). Anything that is not set up is skipped.
 
 The review is saved in weeks/ and months/; a chat task can show it from there.
 
@@ -28,25 +32,29 @@ Cleanup:
 - weeks/YYYY-Www.md is deleted a week after months/ has the review of its month
   (a week belongs to the month of its Sunday).
 - months/YYYY-MM.md is deleted after KEEP_MONTHS months.
-- chats.csv keeps only the current and the two previous months (enough to compare the
-  monthly review with the month before); titles.csv the decisions made in that time.
+- chats.csv and chat-activity.csv keep only the current and the two previous months (enough to
+  compare the monthly review with the month before); titles.csv the decisions made in that time.
 Only files named exactly like above are deleted.
 
 Claude Code time is only the time in which you were active (export.py explains how it is
-calculated). Parallel sessions do not count twice."""
+calculated), and the time in claude.ai chats is counted the same way from the times of the
+messages (chat_activity). Parallel sessions do not count twice."""
 import csv, json, os, re, subprocess, sys, urllib.request
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 sys.dont_write_bytecode = True  # no __pycache__ folder next to the scripts
 from common import (AREAS, BASE, PRIVATE_DIRS, REPO_SUBJECTS, SETTINGS, TERM_FOLDER, UNI_DIRS,
-                    WORK_DIR, WORK_PROJECTS, area_order, classify, keep_from, target)
+                    WORK_DIR, WORK_PROJECTS, area_order, classify, iso, keep_from, local_date,
+                    target)
 from export import BREAK_MIN, CSV, FLAT_MIN
 import activitywatch
 
 WEEKS = os.path.join(BASE, "weeks")
 MONTHS = os.path.join(BASE, "months")
-CHATS = os.path.join(BASE, "chats.csv")
+CHATS = os.path.join(BASE, "chats.csv")  # one row per chat and day
+CHAT_TIMES = os.path.join(BASE, "chat-activity.csv")  # the spans in which you were active in a chat
+CHATS_PENDING = os.path.join(BASE, "chats-pending.json")  # number -> chat id of the last save-chats list
 KEEP_MONTHS = 12
 # Folders searched for Git repos (not Desktop/Documents, macOS asks extra for those)
 GIT_FOLDERS = list(dict.fromkeys(d for d in [WORK_DIR, *UNI_DIRS, *PRIVATE_DIRS] if d))
@@ -57,7 +65,11 @@ MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 WEEK_FILE = re.compile(r"^(\d{4})-W(\d{2})\.md$")
 MONTH_FILE = re.compile(r"^(\d{4})-(\d{2})\.md$")
-CHAT_COLUMNS = ["date", "title", "area", "subject"]
+CHAT_COLUMNS = ["date", "title", "area", "subject", "id"]
+CHAT_TIME_COLUMNS = ["start_utc", "end_utc", "chat"]
+CHAT_DAYS = 7  # the chat log reads the chats of this many days on every run
+CHAT_CHECK = 1000003  # checksum of the message times, see CHAT_JS and read_chat
+UNTITLED = "(untitled)"  # a chat claude.ai has not named yet; sorted once it has a title
 # A window title that says nothing by itself (decision "context", e.g. "ChatGPT") takes the
 # course running at that moment or the activity at most this far before or after it
 CONTEXT_MIN = 20
@@ -200,11 +212,14 @@ def context_target(s, e, courses, known):
 
 def working_time(start_date, end_date):
     """Active time in a period as a dict: total, proj {(area, project): time},
-    source {(area, project, "claude"|"apps"): time}, proj_days, days {date: (total, by_area, from, to)},
+    source {(area, project, "claude"|"chats"|"apps"): time}, proj_days, days {date: (total, by_area, from, to)},
     messages, apps {(app, area, project): seconds}, unassigned {app: seconds},
-    in_class {subject: Uni time during timetable courses}, notes."""
+    in_class {subject: Uni time during timetable courses}, chats_uncounted (time in chats that
+    do not count as working time, see chat_target), notes."""
     spans = [(s, e, (a, p, "claude")) for s, e, (a, p) in claude_spans(start_date, end_date)]
     messages = len(spans)
+    chats, other_chats = chat_spans(start_date, end_date)
+    spans += [(s, e, (a, p, "chats")) for s, e, (a, p) in chats]
     notes, unassigned, apps = [], {}, defaultdict(float)
     courses = course_times(start_date, end_date)
     try:
@@ -252,11 +267,11 @@ def working_time(start_date, end_date):
                     in_class[p] += min(e, ce) - max(s, cs)
     return {"total": total, "proj": proj, "source": source, "proj_days": proj_days, "days": days,
             "messages": messages, "apps": apps, "unassigned": unassigned, "in_class": dict(in_class),
-            "notes": notes}
+            "chats_uncounted": sum((e - s for s, e in merge(other_chats)), timedelta()), "notes": notes}
 
 
 def section_working_time(start_date, end_date, is_month):
-    z = ["## Working time (active time only: Claude Code + apps on the Mac)", ""]
+    z = ["## Working time (active time only: Claude Code + claude.ai chats + apps on the Mac)", ""]
     w = working_time(start_date, end_date)
     total, proj, source, proj_days, days = w["total"], w["proj"], w["source"], w["proj_days"], w["days"]
     messages, apps, unassigned, notes = w["messages"], w["apps"], w["unassigned"], w["notes"]
@@ -266,18 +281,20 @@ def section_working_time(start_date, end_date, is_month):
 
     z += [f"Active time total: **{duration(total)}** on {len(days)} days "
           f"({messages} messages/answers from you in Claude Code)", ""]
-    z += ["| Area / project | Active total | of which Claude Code | of which apps | Days |",
-          "|---|---:|---:|---:|---:|"]
+    z += ["| Area / project | Active total | of which Claude Code | of which claude.ai chats | of which apps | Days |",
+          "|---|---:|---:|---:|---:|---:|"]
     for a in areas:
         ps = sorted(((p, t) for (aa, p), t in proj.items() if aa == a), key=lambda pt: -pt[1])
         subtotal = lambda q: sum((source[(a, p, q)] for p, _ in ps), timedelta())
         a_days = set().union(*(proj_days[(a, p)] for p, _ in ps))
         z.append(f"| **{a}** | **{duration(sum((t for _, t in ps), timedelta()))}** | "
-                 f"**{duration(subtotal('claude'))}** | **{duration(subtotal('apps'))}** | **{len(a_days)}** |")
+                 f"**{duration(subtotal('claude'))}** | **{duration(subtotal('chats'))}** | "
+                 f"**{duration(subtotal('apps'))}** | **{len(a_days)}** |")
         for p, t in ps:
             z.append(f"| – {cell(p)} | {duration(t)} | {duration(source[(a, p, 'claude')])} | "
-                     f"{duration(source[(a, p, 'apps')])} | {len(proj_days[(a, p)])} |")
-    z.append(f"| **Total** | **{duration(total)}** | | | **{len(days)}** |")
+                     f"{duration(source[(a, p, 'chats')])} | {duration(source[(a, p, 'apps')])} | "
+                     f"{len(proj_days[(a, p)])} |")
+    z.append(f"| **Total** | **{duration(total)}** | | | | **{len(days)}** |")
 
     header = " | ".join(areas)
     right = "---:|" * (len(areas) + 1)
@@ -307,41 +324,117 @@ def section_working_time(start_date, end_date, is_month):
         subtotal = timedelta(seconds=sum(unassigned.values()))
         z += ["", f"Unassigned (does not count as working time): {duration(subtotal)} – "
               + ", ".join(f"{cell(a)} {duration(timedelta(seconds=s))}" for a, s in rest[:8] if s >= 60)]
+    if w["chats_uncounted"] >= timedelta(minutes=1):
+        z += ["", "claude.ai chats that do not count as working time (private or unclear, or no area yet): "
+              f"{duration(w['chats_uncounted'])}"]
     z += [""] + notes + [
-        f"_Active time: Claude Code from Claude's reply to your next message (reading, testing, writing), "
-        f"gaps over {BREAK_MIN} min count as a flat {FLAT_MIN} min; apps = time in the active window while you "
-        "were at the computer, assigned by app, project or file name and by the titles sorted with review.py titles "
-        "(generic ones like ChatGPT go to the course or activity around them). Claude windows only count via "
-        "Claude Code, simultaneous time only counts once._"]
+        f"_Active time: Claude Code and claude.ai chats from Claude's reply to your next message (reading, testing, "
+        f"writing), gaps over {BREAK_MIN} min count as a flat {FLAT_MIN} min; apps = time in the active window while "
+        "you were at the computer, assigned by app, project or file name and by the titles sorted with review.py "
+        "titles (generic ones like ChatGPT go to the course or activity around them). Windows of the Claude app only "
+        "count via Claude Code and the chats, simultaneous time only counts once._"]
     return z
+
+
+def read_chats():
+    """Rows of chats.csv as dicts with the CHAT_COLUMNS, or None if there is no log yet.
+    A row without an id is a chat that was logged by title only, so its time is not known."""
+    if not os.path.exists(CHATS):
+        return None
+    with open(CHATS, newline="", encoding="utf-8") as fh:
+        return [{c: (r.get(c) or "").strip() for c in CHAT_COLUMNS} for r in csv.DictReader(fh)]
 
 
 def collect_chats(start_date, end_date):
     """{(area, subject, title): days} of the logged claude.ai chats, or None if there is no log yet."""
-    if not os.path.exists(CHATS):
+    rows = read_chats()
+    if rows is None:
         return None
     chats = defaultdict(set)
-    with open(CHATS, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh):
-            try:
-                d = date.fromisoformat(r["date"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if start_date <= d <= end_date:
-                chats[(r.get("area") or "Other", r.get("subject") or "", r.get("title") or "")].add(d)
+    for r in rows:
+        try:
+            d = date.fromisoformat(r["date"])
+        except ValueError:
+            continue
+        if start_date <= d <= end_date:
+            chats[(r["area"] or "Other", r["subject"], r["title"])].add(d)
     return chats
 
 
+def chat_target(area, subject):
+    """(area, project) that the time in a chat counts for, or None. Like a window title, a chat
+    only counts as working time if it is about studying, work or a private project; other
+    private chats and unclear ones are listed in the review without adding hours."""
+    if area in ("Uni", "Work"):
+        return area, subject or "(general)"
+    if area == "Private" and subject:
+        return area, subject
+    return None
+
+
+def chat_rows(start_date, end_date):
+    """[(start, end, chat id)] of your active spans in claude.ai chats (chat-activity.csv, written
+    by save-chats), in local time and assigned to the day of the end like claude_spans."""
+    rows = []
+    if os.path.exists(CHAT_TIMES):
+        with open(CHAT_TIMES, newline="", encoding="utf-8") as fh:
+            for r in csv.DictReader(fh):
+                end = local(r.get("end_utc"))
+                if not end or not start_date <= end.date() <= end_date:
+                    continue
+                rows.append((local(r.get("start_utc")) or end - timedelta(minutes=FLAT_MIN), end, r.get("chat") or ""))
+    return rows
+
+
+def chat_spans(start_date, end_date):
+    """([(start, end, (area, project))] of the chats that count as working time (see chat_target),
+    [(start, end)] of the others: private or unclear chats and chats without an area yet)."""
+    areas = {r["id"]: (r["area"], r["subject"]) for r in read_chats() or [] if r["id"]}
+    counted, rest = [], []
+    for s, e, chat in chat_rows(start_date, end_date):
+        t = chat_target(*areas.get(chat, ("", "")))
+        if t:
+            counted.append((s, e, t))
+        else:
+            rest.append((s, e))
+    return counted, rest
+
+
+def chats_without_times(start_date, end_date):
+    """Titles of the chats in the period that were logged by title only (time not known)."""
+    rows = read_chats() or []
+    timed = {r["title"] for r in rows if r["id"]}
+    return {r["title"] for r in rows if not r["id"] and r["title"] not in timed
+            and start_date.isoformat() <= r["date"] <= end_date.isoformat()}
+
+
 def section_chats(start_date, end_date):
-    z = ["## claude.ai chats (Chat tab and website)", ""]
+    z = ["## claude.ai chats (Chat tab, website and phone)", ""]
     chats = collect_chats(start_date, end_date)
     if chats is None:
         return z + ["No chats logged yet (the daily chat log has not run yet)."]
     if not chats:
         return z + ["No claude.ai chats in this period."]
-    z += [f"{len(chats)} chats with activity.", "", "| Area | Subject / topic | Chat | Days |", "|---|---|---|---|"]
+    info = {r["id"]: (r["area"] or "Other", r["subject"], r["title"]) for r in read_chats() or [] if r["id"]}
+    active = defaultdict(timedelta)
+    for s, e, chat in chat_rows(start_date, end_date):
+        if chat in info:
+            active[info[chat]] += e - s
+    z += [f"{len(chats)} chats with activity.", "",
+          "| Area | Subject / topic | Chat | Days | Active time |", "|---|---|---|---|---:|"]
     for (a, s, t), ds in sorted(chats.items(), key=lambda kv: (area_order(kv[0][0]), kv[0][1], min(kv[1]))):
-        z.append(f"| {a} | {cell(s)} | {cell(t)} | {days_text(ds)} |")
+        time_ = duration(active.get((a, s, t), timedelta()))
+        if time_ != "–" and not chat_target(a, s):
+            time_ += " (not counted)"
+        z.append(f"| {a} | {cell(s)} | {cell(t)} | {days_text(ds)} | {time_} |")
+    z += ["", "_Active time in a chat is counted like in Claude Code: from Claude's reply to your next message, gaps "
+          f"over {BREAK_MIN} min as a flat {FLAT_MIN} min. For Uni, Work and private projects it is already part of "
+          "the working time above (simultaneous time only once); other private chats and unclear ones do not count "
+          "as working time._"]
+    missing = chats_without_times(start_date, end_date)
+    if missing:
+        z.append(f"_No time is known for {len(missing)} of these chats: they were logged by title only (before the "
+                 "chat log read message times, or they were deleted before it ran)._")
     return z
 
 
@@ -849,6 +942,10 @@ def section_comparison(kind, start_date, end_date, strava, today):
     if since and since > p_start:
         notes.append(f"_Apps on the Mac are only tracked since {short_day(since)}, so the previous {word} "
                      "has less app time; compare Claude Code time with care._")
+    missing = chats_without_times(p_start, p_end)
+    if missing:
+        notes.append(f"_No time is known for {len(missing)} claude.ai chat(s) of the previous {word} (logged by "
+                     "title only), so it has less chat time; do not read that as a real change._")
     if strava is None:
         notes.append("_No Strava data, so no sport comparison._")
     return z + ([""] + notes if notes else [])
@@ -905,26 +1002,230 @@ def data(kind, value=None, today=None, strava=None):
     print("\n".join(z))
 
 
-def save_chats(entries):
-    """Adds {date, title, area, subject} to chats.csv; each date/title pair only once."""
-    known = {}
-    if os.path.exists(CHATS):
-        with open(CHATS, newline="", encoding="utf-8") as fh:
-            for r in csv.DictReader(fh):
-                known[(r["date"], r["title"])] = (r.get("area", ""), r.get("subject", ""))
-    new = 0
+CHAT_JS = r"""// claude.ai chats since __FROM__ - pass the result to review.py save-chats unchanged
+// Only the title and the times of the messages are read, never their content
+const from = new Date("__FROM__T00:00:00").getTime(), out = [];
+const get = async path => {
+  const r = await fetch(path, {headers: {Accept: "application/json"}});
+  if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
+const time = s => Date.parse(String(s).replace(/(\.\d{3})\d+/, "$1"));
+try {
+  const orgs = (await get("/api/organizations")).filter(o => !o.capabilities || o.capabilities.includes("chat"));
+  for (const org of orgs) {
+    const base = `/api/organizations/${org.uuid}/chat_conversations`;
+    for (let offset = 0; offset < 2000; offset += 50) {
+      const list = await get(`${base}?limit=50&offset=${offset}`);
+      const recent = list.filter(c => time(c.updated_at) >= from);
+      for (const c of recent) {
+        const chat = await get(`${base}/${c.uuid}?tree=True&rendering_mode=messages`);
+        // All messages in the order they were sent; a reply of Claude carries the time it was done
+        const all = (chat.chat_messages || []).filter(m => m.sender === "human" || m.sender === "assistant")
+          .map(m => [Math.floor(time(m.created_at) / 1000), m.sender]).filter(m => m[0]).sort((a, b) => a[0] - b[0]);
+        // Your messages since the first day: [time, seconds since the message before it (null: none)]
+        const mine = all.map((m, i) => [m[0], i ? m[0] - all[i - 1][0] : null, m[1]])
+          .filter(m => m[2] === "human" && m[0] * 1000 >= from);
+        if (!mine.length) continue;
+        const start = mine[0][0];
+        out.push({id: c.uuid, title: c.name || "", start, n: mine.length,
+                  check: mine.reduce((sum, m) => sum + m[0] + (m[1] === null ? 0 : m[1] + 1), 0) % 1000003,
+                  times: mine.map(m => (m[0] - start) + (m[1] === null ? "" : ":" + m[1])).join(" ")});
+      }
+      if (list.length < 50 || !recent.length) break;
+    }
+  }
+} catch (e) {
+  out.push({error: `claude.ai not logged in or not reachable (${e.message})`});
+}
+out
+"""
+
+
+def chat_query(days=None, today=None):
+    """Prints the JavaScript that reads the chats of the last days in the logged-in browser on
+    claude.ai (at most back to the first day data is kept for)."""
+    today = today or date.today()
+    start = max(today - timedelta(days=days or CHAT_DAYS), keep_from(today))
+    print(CHAT_JS.replace("__FROM__", start.isoformat()))
+
+
+def chat_activity(times):
+    """{end: start} of your active time in one chat, from [(time of a message of yours, seconds
+    since the message before it in that chat, or None for the first one)]. Counted like Claude
+    Code in export.py: the span from the message before up to your message, which normally is the
+    time since Claude's reply was done (reading, trying, writing). After more than BREAK_MIN, and
+    for the first message of a chat, only FLAT_MIN count."""
+    flat = timedelta(minutes=FLAT_MIN)
+    return {end: end - (timedelta(seconds=gap) if gap is not None and gap <= BREAK_MIN * 60 else flat)
+            for end, gap in times}
+
+
+def read_chat(entry):
+    """(id, title, [(time of a message of yours, seconds since the message before it or None)]) of
+    one entry of the chat query, or None if it did not arrive unchanged (the number or the
+    checksum of the times does not fit). "times" holds one "seconds after start[:seconds since the
+    message before]" per message, see CHAT_JS."""
+    try:
+        start, times = int(entry["start"]), []
+        for token in str(entry["times"]).split():
+            offset, colon, gap = token.partition(":")
+            times.append((start + int(offset), int(gap) if colon else None))
+        fits = (len(times) == int(entry["n"]) and all(t >= start and (gap is None or gap >= 0) for t, gap in times)
+                and sum(t + (0 if gap is None else gap + 1) for t, gap in times) % CHAT_CHECK == int(entry["check"]))
+        chat = str(entry.get("id") or "").strip()
+        if not fits or not times or not chat:
+            return None
+        return (chat, str(entry.get("title") or "").strip(),
+                [(datetime.fromtimestamp(t, timezone.utc), gap) for t, gap in times])
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _store_chat(rows, activity, chat, title, times):
+    """Adds one chat of the chat query to activity {(chat id, end_utc): start_utc} and to the
+    rows of chats.csv (one per day with a message of yours). A chat that was logged by title only
+    before keeps the area it got then."""
+    spans = chat_activity(times)
+    for end, start in spans.items():
+        activity[(chat, iso(end))] = iso(start)
+    title = title or UNTITLED
+    days = {end.astimezone().date().isoformat() for end in spans}
+    mine = [r for r in rows if r["id"] == chat]
+    same_title = [r for r in rows if not r["id"] and r["title"] == title]
+    decided = ([r for r in mine if r["area"]]
+               or sorted((r for r in same_title if r["area"]), key=lambda r: (bool(r["subject"]), r["date"])))
+    area, subject = (decided[-1]["area"], decided[-1]["subject"]) if decided else ("", "")
+    for r in same_title:
+        if r["date"] in days:
+            r["id"] = chat
+            mine.append(r)
+    for r in mine:
+        r["title"], r["area"], r["subject"] = title, area, subject
+    for d in sorted(days - {r["date"] for r in mine}):
+        rows.append({"date": d, "title": title, "area": area, "subject": subject, "id": chat})
+
+
+def _store_title(rows, e):
+    """The older form of the chat log: one {date, title, area, subject} without times.
+    Returns 1 if the entry is new."""
+    try:
+        d = date.fromisoformat(str(e["date"])).isoformat()
+    except (KeyError, ValueError):
+        return 0
+    title = str(e.get("title", "")).strip()
+    if not title:
+        return 0
+    known = [r for r in rows if r["date"] == d and r["title"] == title]
+    for r in known:
+        if not r["id"]:  # a chat with times keeps the area from sort-chats
+            r["area"], r["subject"] = str(e.get("area") or "Other"), str(e.get("subject") or "")
+    if not known:
+        rows.append({"date": d, "title": title, "area": str(e.get("area") or "Other"),
+                     "subject": str(e.get("subject") or ""), "id": ""})
+    return 0 if known else 1
+
+
+def save_chats(entries, today=None):
+    """Stores the result of the chat query (chat-query): when you were active in each chat
+    (chat-activity.csv) and on which days (chats.csv). Then lists the chats that have no area
+    yet, numbered for sort-chats. The older form [{date, title, area, subject}] (chats logged by
+    title only, without times) is still accepted."""
+    today = today or date.today()
+    rows = read_chats() or []
+    activity = {}
+    if os.path.exists(CHAT_TIMES):
+        with open(CHAT_TIMES, newline="", encoding="utf-8") as fh:
+            activity = {(r["chat"], r["end_utc"]): r.get("start_utc") or r["end_utc"]
+                        for r in csv.DictReader(fh) if r.get("chat") and r.get("end_utc")}
+    known, read, by_title, problems = len(activity), 0, None, []
     for e in entries:
-        try:
-            d = date.fromisoformat(str(e["date"])).isoformat()
-        except (KeyError, ValueError):
+        if not isinstance(e, dict):
             continue
-        title = str(e.get("title", "")).strip()
-        if not title:
+        if e.get("error"):
+            problems.append(str(e["error"]))
+        elif "times" in e:
+            chat = read_chat(e)
+            if chat:
+                read += 1
+                _store_chat(rows, activity, *chat)
+            else:
+                problems.append(f"the chat \"{e.get('title') or e.get('id')}\" did not arrive unchanged and was "
+                                "skipped; run the query again and pass its result on exactly as it is")
+        else:
+            by_title = (by_title or 0) + _store_title(rows, e)
+    new = len(activity) - known
+    cutoff = keep_from(today)
+    keep = sorted((start, end, chat) for (chat, end), start in activity.items()
+                  if (local_date(end) or date.min) >= cutoff)
+    if keep or os.path.exists(CHAT_TIMES):
+        write_csv(CHAT_TIMES, CHAT_TIME_COLUMNS, keep)
+    write_csv(CHATS, CHAT_COLUMNS, sorted([r[c] for c in CHAT_COLUMNS] for r in rows))
+    if by_title is not None:
+        print(f"{by_title} new entries, {len(rows)} in total in chats.csv")
+    if read or by_title is None:
+        print(f"{read} chats read, {new} new messages of yours ({len(keep)} in total in chat-activity.csv)")
+    for p in problems:
+        print(f"Problem: {p}")
+
+    todo = {}  # chat id -> (first day, title), for the chats without an area
+    for r in rows:
+        if r["id"] and not r["area"] and r["title"] != UNTITLED:
+            todo[r["id"]] = (min(r["date"], todo.get(r["id"], (r["date"],))[0]), r["title"])
+    if not todo:
+        if os.path.exists(CHATS_PENDING):
+            os.remove(CHATS_PENDING)
+        print("Nothing to sort.")
+        return
+    active, pending = defaultdict(timedelta), {}
+    for (chat, end), start in activity.items():
+        if chat in todo and local(end) and local(start):
+            active[chat] += local(end) - local(start)
+    print("\n## Chats without an area\n\n| No. | Chat | Days | Active time |\n|---|---|---|---:|")
+    for chat, (_, title) in sorted(todo.items(), key=lambda kv: kv[1]):  # the same order on every run
+        n = str(len(pending) + 1)
+        pending[n] = chat
+        days = {date.fromisoformat(r["date"]) for r in rows if r["id"] == chat}
+        print(f"| {n} | {cell(title if len(title) <= 160 else title[:157] + '…')} | {days_text(days)} "
+              f"| {duration(active[chat])} |")
+    print()
+    tmp = CHATS_PENDING + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(pending, fh)
+    os.replace(tmp, CHATS_PENDING)
+    projects(today)
+
+
+def sort_chats(entries):
+    """Remembers the area and subject of chats: [{"no": number from the save-chats list, "area":
+    "Uni", "subject": "Java"}] ("id" instead of "no" works too). A chat gets them on all its days."""
+    try:
+        with open(CHATS_PENDING, encoding="utf-8") as fh:
+            pending = json.load(fh)
+    except (OSError, ValueError):
+        pending = {}
+    rows = read_chats() or []
+    ids = {r["id"] for r in rows if r["id"]}
+    done, counted, skipped = 0, 0, []
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
             continue
-        new += (d, title) not in known
-        known[(d, title)] = (str(e.get("area") or "Other"), str(e.get("subject") or ""))
-    write_csv(CHATS, CHAT_COLUMNS, sorted((d, t, a, s) for (d, t), (a, s) in known.items()))
-    print(f"{new} new entries, {len(known)} in total in chats.csv")
+        chat = pending.get(str(e.get("no", "")).strip()) or str(e.get("id") or "").strip()
+        area, subject = str(e.get("area") or "").strip(), str(e.get("subject") or "").strip()
+        if chat not in ids or area not in AREAS:
+            skipped.append(e.get("no") or e.get("id"))
+            continue
+        for r in rows:
+            if r["id"] == chat:
+                r["area"], r["subject"] = area, subject
+        done += 1
+        counted += chat_target(area, subject) is not None
+    write_csv(CHATS, CHAT_COLUMNS, sorted([r[c] for c in CHAT_COLUMNS] for r in rows))
+    if os.path.exists(CHATS_PENDING):
+        os.remove(CHATS_PENDING)
+    print(f"{done} chats sorted; the time of {counted} of them counts as working time (Uni, Work or a private "
+          "project)" + (f"; skipped (unknown number, or area not one of {', '.join(AREAS)}): {skipped}"
+                        if skipped else ""))
 
 
 PENDING = os.path.join(BASE, "titles-pending.json")  # number -> title of the last titles list
@@ -945,6 +1246,7 @@ def titles(kind, value=None, today=None):
     courses = course_times(start_date, end_date)
     known = [(s, e, k) for s, e, k in claude_spans(start_date, end_date)]
     known += [(s, e, k) for s, e, k, _ in aw["assigned"]]
+    known += chat_spans(start_date, end_date)[0]
 
     def rows(found):
         out = []
@@ -1122,6 +1424,12 @@ def cleanup(today=None):
         keep = [r for r in rows if r.get("date", "") >= cutoff.isoformat()]
         if len(keep) < len(rows):
             write_csv(CHATS, CHAT_COLUMNS, [[r.get(c, "") for c in CHAT_COLUMNS] for r in keep])
+    if os.path.exists(CHAT_TIMES):
+        with open(CHAT_TIMES, newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        keep = [r for r in rows if (local_date(r.get("end_utc") or "") or date.min) >= cutoff]
+        if len(keep) < len(rows):
+            write_csv(CHAT_TIMES, CHAT_TIME_COLUMNS, [[r.get(c, "") for c in CHAT_TIME_COLUMNS] for r in keep])
     activitywatch.cleanup(cutoff)
 
 
@@ -1147,8 +1455,12 @@ if __name__ == "__main__":
         titles(a[1], a[2] if len(a) > 2 else None)
     elif a == ["save-titles"]:
         save_titles(json.load(sys.stdin))
+    elif a[:1] == ["chat-query"] and (len(a) == 1 or (len(a) == 2 and a[1].isdigit())):
+        chat_query(int(a[1]) if len(a) == 2 else None)
     elif a == ["save-chats"]:
-        save_chats(json.load(sys.stdin))
+        save_chats(read_strava(sys.stdin))  # the result may also arrive wrapped in a JSON string
+    elif a == ["sort-chats"]:
+        sort_chats(json.load(sys.stdin))
     elif a == ["projects"]:
         projects()
     elif a == ["cleanup"]:
