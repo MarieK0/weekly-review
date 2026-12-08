@@ -5,7 +5,7 @@ collected on your Mac. Four parts work together:
 
 | Part | When | What it does |
 |---|---|---|
-| **Weekly review** | Mondays 8:00 | Claude writes a review of the past week, split into Work, Uni and Private with a comparison with the week before at the end, and saves it in `weeks/`. A chat task can show it to you (see below). |
+| **Weekly review** | Mondays 8:00 | Claude writes a review of the past week, split into Work, Uni and Private with a comparison with the week before at the end, saves it in `weeks/` and shows it to you in the chat of that run, with a visual overview on top (see below). |
 | **Monthly review** | 1st of the month, 8:00 | The same for the past month in `months/`, with weekly trends, a list of work hours per day and a comparison with the month before. |
 | **Chat log** | daily 0:00 | Notes when you were active in your claude.ai chats and their titles (no content), so they still count after you delete them. |
 | **Activity export** | hourly (cron) | Saves when you were active in Claude Code, before Claude Code deletes old transcripts, and cleans up old data. |
@@ -86,9 +86,17 @@ real change.
 
 ## Getting the review in a chat
 
-The review tasks run on your Mac and only save the review. To have it shown to you, nicely
-formatted and with a notification on your phone, set up a scheduled task in a normal Claude chat
-that reads the file from your Mac:
+Each review run shows its review in its own chat in the Claude desktop app: first one visual
+overview (key figures, where the time went, time and commits per project, timetable per
+subject, sport and a comparison with the period before; only if a visualizer tool is
+available), then the review itself. The run is not archived, so you find the review in the
+sidebar as soon as your Mac is on. The last step of the prompts in `tasks/` says what the
+overview contains and in which language the chat is written (German in the copies here);
+change it there.
+
+The saved file stays the full record, and the monthly review reads the weekly files. If you
+would rather read the review in a normal Claude chat, for example to get a notification on
+your phone, a scheduled task there can show the saved file instead:
 
 - Connect the folder that contains this repo, so the task can read `weeks/` and `months/`.
 - Let it run a few times after the review (e.g. hourly on Monday to Wednesday for the weekly
@@ -242,8 +250,9 @@ timetable link and, in the Claude app's browser, Strava and claude.ai. Your data
   previous months (enough for the monthly review to compare the past month with the one before).
 - The reviews are saved as Markdown in `weeks/` and `months/`. A weekly review is deleted a week
   after its month has a monthly review, a monthly review after 12 months.
-- The review tasks archive their own runs (and the monthly review any leftovers), so the
-  sidebar stays tidy.
+- The chat log archives its own runs. The review runs stay open, because their chat is where
+  you read the review; the monthly review archives the older ones (all but the newest weekly
+  run), so the sidebar stays tidy.
 
 ## Caveats
 
