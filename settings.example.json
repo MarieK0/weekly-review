@@ -1,5 +1,6 @@
 {
   "review_language": "English",
+  "chat_language": "English",
   "area_names": {"Work": "Work", "Uni": "Uni", "Private": "Private", "Other": "Other"},
   "work_dir": "~/Work",
   "work_projects_dir": "~/Work/Projects",
@@ -16,5 +17,6 @@
     "Uni": ["moodle"]
   },
   "timetable_ical": "https://example.com/your-personal-timetable.ics",
-  "timetable_subjects": {"DB": "Databases", "MATH": "Maths"}
+  "timetable_subjects": {"DB": "Databases", "MATH": "Maths"},
+  "sport_sources": ["hevy"]
 }

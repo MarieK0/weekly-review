@@ -2,13 +2,13 @@
 """Collects the data for the weekly and monthly review and cleans up.
 
 Usage:
-  review.py strava-query week|month [..]   JavaScript that fetches the period's activities in
-                                           the logged-in browser on strava.com (for runs also
-                                           the pulse, and older runs for the running trend)
-  review.py data week [YYYY-Www] [--strava -]   data for one week (default: the last full week);
-                                           with --strava - the result of the Strava query is
-                                           read from stdin
-  review.py data month [YYYY-MM] [--strava -]   the same for a month (default: previous month)
+  review.py sport-query week|month [..]    tells Claude what to fetch from the sport sources in
+                                           settings.json ("sport_sources") before the review
+  review.py data week [YYYY-Www] [--sport [-]]   data for one week (default: the last full week);
+                                           with --sport also the sport Claude has just fetched:
+                                           Hevy is read from the transcript (read_hevy), other
+                                           sources as a JSON list from stdin (--sport -)
+  review.py data month [YYYY-MM] [--sport [-]]   the same for a month (default: previous month)
   review.py save-chats < chats.json        stores the chats read from the list on claude.ai/recents
                                            [{id, title, last}] (chat-activity.csv, chats.csv);
                                            lists chats without area
@@ -26,8 +26,8 @@ Usage:
 
 Sources: claude-activity.csv (from export.py), ActivityWatch (apps on the Mac, see
 activitywatch.py), chats.csv and chat-activity.csv (claude.ai), Git and GitHub, changed files in
-the study folders, the timetable (iCal link in settings.json) and Strava (only read during the
-review, never stored). Anything that is not set up is skipped.
+the study folders, the timetable (iCal link in settings.json) and the sport sources (only
+read during the review, never stored). Anything that is not set up is skipped.
 
 The review is saved in weeks/ and months/; a chat task can show it from there.
 
@@ -45,7 +45,7 @@ calculated), and a claude.ai chat counts as FLAT_MIN per day it was last active 
 or the same way as Claude Code if the times of the messages are known (chat_activity). Parallel sessions do not count twice. A Claude Code session outside
 your project folders counts as Other until its title has been sorted with titles / save-titles,
 and towards that target from then on (session_target)."""
-import csv, json, os, re, subprocess, sys, urllib.request
+import csv, glob, json, os, re, subprocess, sys, urllib.request
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
@@ -53,7 +53,7 @@ sys.dont_write_bytecode = True  # no __pycache__ folder next to the scripts
 from common import (AREAS, BASE, PRIVATE_DIRS, REPO_SUBJECTS, SETTINGS, TERM_FOLDER, UNI_DIRS,
                     WORK_DIR, WORK_PROJECTS, area_order, classify, iso, keep_from, local_date,
                     target)
-from export import BREAK_MIN, CSV, FLAT_MIN, SESSIONS
+from export import BREAK_MIN, CSV, FLAT_MIN, SESSIONS, TRANSCRIPTS, plain_text
 import activitywatch
 
 WEEKS = os.path.join(BASE, "weeks")
@@ -62,6 +62,7 @@ CHATS = os.path.join(BASE, "chats.csv")  # one row per chat and day
 CHAT_TIMES = os.path.join(BASE, "chat-activity.csv")  # the spans in which you were active in a chat
 CHATS_PENDING = os.path.join(BASE, "chats-pending.json")  # number -> chat id of the last save-chats list
 KEEP_MONTHS = 12
+LANGUAGE = SETTINGS.get("review_language") or "English"  # chat_language: only for showing the review in the chat
 # Folders searched for Git repos (not Desktop/Documents, macOS asks extra for those)
 GIT_FOLDERS = list(dict.fromkeys(d for d in [WORK_DIR, *UNI_DIRS, *PRIVATE_DIRS] if d))
 SKIP_DIRS = {"node_modules", "build", "dist", "out", "target", "__pycache__", "venv", "Testing"}
@@ -745,71 +746,14 @@ def course_subject(title):
     return None
 
 
-STRAVA_JS = """// Strava activities __FROM__ to __TO__ - pass the result to review.py unchanged
-// (and the runs since __RUNS_FROM__ that have a pulse recording, for the running trend)
-const from = "__FROM__", to = "__TO__", runsFrom = "__RUNS_FROM__", out = [];
-const day = m => new Date(m.start_date_local_raw * 1000).toISOString().slice(0, 10);
-// Pulse of a run from its recording: average pulse and heartbeats per km over the stretches in
-// motion that have a pulse reading ({} without one, or with less than 10 minutes or 1 km of it)
-const pulse = async id => {
-  try {
-    const r = await fetch(`/activities/${id}/streams?stream_types[]=time&stream_types[]=distance` +
-      "&stream_types[]=heartrate&stream_types[]=moving",
-      {headers: {Accept: "application/json", "X-Requested-With": "XMLHttpRequest"}});
-    if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) return {};
-    const s = await r.json(), t = s.time || [], d = s.distance || [], hr = s.heartrate || [], mv = s.moving || [];
-    let beats = 0, secs = 0, metres = 0;
-    for (let i = 1; i < t.length; i++) {
-      const dt = t[i] - t[i - 1];
-      if (dt <= 0 || dt > 30 || (mv.length && !mv[i]) || !hr[i] || !hr[i - 1]) continue;
-      beats += (hr[i] + hr[i - 1]) / 2 * dt / 60; secs += dt; metres += d[i] - d[i - 1];
-    }
-    if (secs < 600 || metres < 1000) return {};
-    return {hr: Math.round(beats / (secs / 60)), beats_km: Math.round(beats / (metres / 1000)),
-            hr_min: Math.round(secs / 6) / 10, hr_km: Math.round(metres / 10) / 100};
-  } catch (e) { return {}; }
-};
-let runs = 0;
-for (let page = 1; page <= 30; page++) {
-  const r = await fetch(`/athlete/training_activities?new_activity_only=false&page=${page}`,
-    {headers: {Accept: "application/json", "X-Requested-With": "XMLHttpRequest"}});
-  if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) {
-    out.push({error: `Strava not logged in or not reachable (HTTP ${r.status})`});
-    break;
-  }
-  const j = await r.json(), ms = j.models || [];
-  for (const m of ms) {
-    const d = day(m);
-    if (d > to || d < runsFrom) continue;
-    const run = /run/i.test(m.sport_type || "");
-    if (d < from && !run) continue;
-    // A run also says whether it was on a treadmill and, with a pulse recording, what it cost
-    const extra = run && runs++ < 24 ? {treadmill: !!m.trainer, ...(await pulse(m.id))} : {};
-    if (d < from) {  // an older run: only needed for the trend
-      if (extra.beats_km) out.push({date: d, sport: m.activity_type_display_name, ...extra});
-      continue;
-    }
-    const exercises = [];  // Hevy description: [exercise, heaviest kg, reps with it, working sets]
-    for (const block of (m.description || "").split(/\\n\\s*\\n/)) {
-      const [name, ...rows] = block.trim().split("\\n");
-      const sets = rows.filter(s => /^\\s*Set \\d+:/.test(s) && !/warm/i.test(s));
-      if (!sets.length) continue;
-      let best = null;
-      for (const s of sets) {
-        const x = s.match(/:\\s*([\\d.]+)\\s*kg\\s*x\\s*(\\d+)/);
-        if (x && (!best || +x[1] > best[0] || (+x[1] === best[0] && +x[2] > best[1]))) best = [+x[1], +x[2]];
-      }
-      exercises.push([name.trim(), best ? best[0] : null, best ? best[1] : null, sets.length]);
-    }
-    out.push({date: d, sport: m.activity_type_display_name, title: m.name, min: Math.round(m.elapsed_time_raw / 60),
-              km: Math.round((m.distance_raw || 0) / 10) / 100, elev_m: Math.round(m.elevation_gain_raw || 0), exercises,
-              ...extra});
-  }
-  if (!ms.length || page * (j.perPage || 20) >= j.total || day(ms[ms.length - 1]) < runsFrom) break;
-}
-out
-"""
-RUN_TREND_DAYS = 120  # the Strava query reads the runs of this many days before the end of the period
+SPORT_SOURCES = SETTINGS.get("sport_sources") or []  # "hevy" or the name of another Claude connector
+if isinstance(SPORT_SOURCES, str):
+    SPORT_SOURCES = [SPORT_SOURCES]
+SPORT_NAMES = [s.strip().title() for s in SPORT_SOURCES]
+HAS_HEVY = "Hevy" in SPORT_NAMES
+HEVY_TOOL = "__get_user_workouts"  # the Hevy connector's tool; the id in front of it differs per account
+HEVY_HOURS = 3  # only results fetched this recently count, so a review never uses old ones
+RUN_TREND_DAYS = 120  # the running trend covers this many days before the end of the period
 RUN_TREND = 4  # the running trend compares the median of the last 4 runs with the 4 before
 RUN_SAME = 3  # a change of that median under this many percent counts as "about the same"
 
@@ -827,19 +771,143 @@ def set_text(kg, reps):
     return f"{number(kg)} kg × {reps}" if kg is not None else "no weight"
 
 
-def read_strava(source):
-    """Result of the Strava query (JSON list, or a JSON list wrapped in a JSON string)."""
+def sport_query(kind, value=None):
+    """Prints what Claude has to fetch for the review from the sources in "sport_sources"."""
+    start_date, end_date, _, _ = period(kind, value, date.today())
+    first = previous_period(kind, start_date)[0]  # the previous period too, for the comparison
+    others = [n for n in SPORT_NAMES if n != "Hevy"]
+    if not SPORT_NAMES:
+        print("No sport source is set up. Nothing to fetch; run review.py data without --sport.")
+        return
+    print("Only read from these connectors; never create, change or delete anything there.")
+    if HAS_HEVY:
+        print(f"""
+Hevy: call the connector's tool get_user_workouts (full name mcp__<id>{HEVY_TOOL}; if it is not loaded
+yet, find it with ToolSearch) with page 1 and pageSize 10. The newest workouts come first. Get page 2, 3
+and so on until the last workout on a page is older than {first} or there are no more pages (page_count).
+Always use pageSize 10 and skip no page. Do not copy anything from the results: review.py reads them from
+the local transcript of this session.""")
+    for name in others:
+        print(f"""
+{name}: with the tools of the {name} connector, get all activities from {first} to {end_date}{
+" except weight training, which comes from Hevy" if HAS_HEVY else ""}. If it has the
+pulse of runs, also get the runs since {end_date - timedelta(days=RUN_TREND_DAYS)}, for the running trend. Make one JSON list of them,
+only with values the connector returned; leave out a key if its value is not known:
+[{{"date": "YYYY-MM-DD", "sport": "Cycling", "title": "...", "min": 62, "km": 20.4}},
+ {{"date": "YYYY-MM-DD", "sport": "Running", "title": "...", "min": 31, "km": 5.02, "treadmill": false,
+  "moving_min": 29.5, "hr": 152}}]
+date is the local day, min the duration in minutes, km the distance. Only runs have "treadmill" (true or
+false), moving_min (minutes in motion) and hr (average pulse).""")
+    print("\nThen run review.py data with " + ("--sport - and pass the JSON list on stdin." if others else "--sport."))
+
+
+def with_beats(a):
+    """A run from the JSON list, with its heartbeats per km worked out from average pulse and pace."""
+    try:
+        hr, minutes, km = float(a["hr"]), float(a["moving_min"]), float(a["km"])
+    except (KeyError, TypeError, ValueError):
+        return a
+    if "treadmill" not in a or a.get("beats_km") or minutes < 10 or km < 1:
+        return a
+    return {**a, "hr_min": minutes, "hr_km": km, "beats_km": round(hr * minutes / km)}
+
+
+def read_list(source):
+    """A JSON list, or a JSON list wrapped in a JSON string."""
     data = json.load(source)
     if isinstance(data, str):
         data = json.loads(data)
     return data if isinstance(data, list) else []
 
 
-def sport_activities(start_date, end_date, strava):
-    """([(date, activity)] in the period, sorted, and the errors of the Strava query)."""
-    errors = [a["error"] for a in strava if isinstance(a, dict) and a.get("error")]
+def hevy_pages(now):
+    """{page: result} of the latest Hevy calls. Claude fetches the workouts with the connector; the
+    results are then in the local transcript of its session, and are read from there so that no
+    number has to be copied by hand. Only the session with the newest result counts, and in it
+    only the page size used last (another size numbers the pages differently)."""
+    since, best = now - timedelta(hours=HEVY_HOURS), None
+    for f in glob.glob(os.path.join(TRANSCRIPTS, "*", "*.jsonl")):
+        calls, results = {}, []
+        try:
+            if os.path.getmtime(f) < since.timestamp():
+                continue
+            with open(f, "rb") as fh:
+                if not any(HEVY_TOOL.encode() in line for line in fh):
+                    continue
+            with open(f, encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if HEVY_TOOL not in line and not any(c in line for c in calls):
+                        continue
+                    try:
+                        e = json.loads(line)
+                        content = e["message"]["content"]
+                        time = datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00"))
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        continue
+                    for b in content if isinstance(content, list) else []:
+                        if not isinstance(b, dict):
+                            continue
+                        if b.get("type") == "tool_use" and str(b.get("name")).endswith(HEVY_TOOL):
+                            calls[b["id"]] = (b.get("input") or {}).get("pageSize")
+                        elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls and time >= since:
+                            try:
+                                r = json.loads(plain_text(b.get("content")))
+                            except ValueError:
+                                continue  # an error, or too long for the transcript
+                            if isinstance(r, dict) and isinstance(r.get("workouts"), list):
+                                results.append((time, calls[b["tool_use_id"]], r))
+        except OSError:
+            continue
+        if results and (best is None or results[-1][0] > best[-1][0]):
+            best = results
+    return {r.get("page"): r for _, size, r in best or [] if size == best[-1][1]}
+
+
+def read_hevy(first_day, now=None):
+    """The gym workouts Claude has just fetched from Hevy as activities, oldest first, or
+    [{"error": ...}] if they do not reach back to first_day."""
+    pages = hevy_pages(now or datetime.now(timezone.utc))
+    if not pages:
+        return [{"error": f"no workouts from Hevy found (fetched in the last {HEVY_HOURS} hours)"}]
+    acts, page = {}, 1
+    while page in pages:
+        for w in pages[page]["workouts"]:
+            start, end = local(w.get("start_time") or ""), local(w.get("end_time") or "")
+            if start and end:
+                acts[w.get("id")] = (start, hevy_activity(w, start, end))
+        page += 1
+    complete = page > 1 and page > (pages[page - 1].get("page_count") or 0)
+    if not complete and not any(start.date() < first_day for start, _ in acts.values()):
+        return [{"error": f"the workouts from Hevy do not reach back to {short_day(first_day)}: page {page} is missing"}]
+    return [a for _, a in sorted(acts.values(), key=lambda sa: sa[0])]
+
+
+def hevy_activity(w, start, end):
+    exercises, metres = [], 0  # exercise: [name, heaviest kg, reps with it, working sets]
+    for x in w.get("exercises") or []:
+        name = str(x.get("title") or "?").strip()
+        sets = [t for t in x.get("sets") or [] if t.get("type") != "warmup"]
+        metres += sum(t.get("distance_meters") or 0 for t in sets)
+        if not sets:
+            continue
+        weighted = [(t["weight_kg"], t.get("reps") or 0) for t in sets if t.get("weight_kg")]
+        kg, reps = max(weighted, key=lambda kr: strength(name, *kr)) if weighted else (None, None)
+        exercises.append([name, kg, reps, len(sets)])
+    return {"date": start.date().isoformat(), "sport": "Gym", "title": str(w.get("title") or "").strip(),
+            "min": round((end - start).total_seconds() / 60), "km": round(metres / 1000, 2), "exercises": exercises}
+
+
+def strength(name, kg, reps):
+    """Sort key for sets: more weight is better, then more reps. On assisted exercises the weight
+    is the help you get, so there less is better."""
+    return (-kg if "assisted" in name.lower() else kg, reps or 0)
+
+
+def sport_activities(start_date, end_date, sport):
+    """([(date, activity)] in the period, sorted, and the errors of the source)."""
+    errors = [a["error"] for a in sport if isinstance(a, dict) and a.get("error")]
     acts = []
-    for a in strava:
+    for a in sport:
         try:
             d = date.fromisoformat(str(a["date"]))
         except (KeyError, TypeError, ValueError):
@@ -867,7 +935,7 @@ def heaviest_sets(acts):
     for _, a in acts:
         for e in a.get("exercises") or []:
             if isinstance(e, list) and len(e) == 4 and e[1] is not None:
-                if e[0] not in best or (e[1], e[2] or 0) > best[e[0]]:
+                if e[0] not in best or strength(*e[:3]) > strength(e[0], *best[e[0]]):
                     best[e[0]] = (e[1], e[2] or 0)
     return best
 
@@ -880,12 +948,12 @@ def pace_text(minutes, km):
     return f"{seconds // 60}:{seconds % 60:02d} /km"
 
 
-def runs(strava, until):
-    """[(date, activity)] of the runs in the Strava result up to a day, oldest first. A run has
+def runs(sport, until):
+    """[(date, activity)] of the runs up to a day, oldest first. A run has
     "treadmill"; with a pulse recording also "hr" (average pulse), "beats_km" (heartbeats per km)
     and "hr_min" / "hr_km" (time and distance of the stretches both were taken from)."""
     out = []
-    for a in strava or []:
+    for a in sport or []:
         if not isinstance(a, dict) or "treadmill" not in a:
             continue
         try:
@@ -911,11 +979,11 @@ def median(values):
     return (v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2
 
 
-def running_part(start_date, end_date, strava):
+def running_part(start_date, end_date, sport):
     """Lines on the running performance: pace, pulse and heartbeats per km of each run of the
     period, and the trend of the heartbeats per km (the latest runs against the ones before them),
     outdoor and treadmill apart. [] if the period has no run."""
-    all_runs = runs(strava, end_date)
+    all_runs = runs(sport, end_date)
     now = [(d, a) for d, a in all_runs if d >= start_date]
     if not now:
         return []
@@ -923,8 +991,7 @@ def running_part(start_date, end_date, strava):
     number_of = lambda a, key: float(a.get(key) or 0)
     z = ["", "### Running: heartbeats per km", "",
          "Heartbeats per km = average pulse × pace: how many heartbeats one kilometre costs. Lower is better; it "
-         "falls when you run the same pace with a lower pulse, or faster with the same pulse. Pulse and pace come "
-         "from the stretches in motion that have a pulse reading.", ""]
+         "falls when you run the same pace with a lower pulse, or faster with the same pulse.", ""]
     with_pulse = [(d, a) for d, a in now if beats_km(a)]
     if with_pulse:
         z += ["| Day | Where | Distance | Pace | Pulse | Beats per km |", "|---|---|---:|---:|---:|---:|"]
@@ -964,27 +1031,30 @@ def running_part(start_date, end_date, strava):
     return z
 
 
-def section_sport(start_date, end_date, strava):
-    z = ["## Sport (Strava)", ""]
-    if strava is None:
-        return z + ["Not queried (no Strava data passed in)."]
-    acts, errors = sport_activities(start_date, end_date, strava)
+def section_sport(start_date, end_date, sport):
+    if not SPORT_NAMES and sport is None:
+        return ["## Sport", "", "Not set up (sport_sources in settings.json)."]
+    z = [f"## Sport ({', '.join(SPORT_NAMES) or 'from the list passed in'})", ""]
+    if sport is None:
+        return z + ["Not queried."]
+    only_gym = " Hevy only records gym workouts, so other sports (e.g. runs) are not known." if SPORT_NAMES == ["Hevy"] else ""
+    acts, errors = sport_activities(start_date, end_date, sport)
     if errors:
-        z += [f"_{errors[0]}_", ""]
+        return z + [f"_Problem: {'; '.join(errors)}. So no sport data._"]
     if not acts:
-        return z + ["No activities in this period." if not errors else "So no sport data."]
+        return z + ["No activities in this period." + only_gym]
 
     sports = per_sport(acts)
     z += ["| Sport | Sessions | Time | Distance |", "|---|---:|---:|---:|"]
-    for sport, (n, minutes, km) in sorted(sports.items(), key=lambda kv: -kv[1][1]):
-        z.append(f"| {cell(sport)} | {n} | {duration(timedelta(minutes=minutes))} | {km_text(km)} |")
+    for name, (n, minutes, km) in sorted(sports.items(), key=lambda kv: -kv[1][1]):
+        z.append(f"| {cell(name)} | {n} | {duration(timedelta(minutes=minutes))} | {km_text(km)} |")
     n_total = sum(p[0] for p in sports.values())
     min_total = sum(p[1] for p in sports.values())
     km_total = sum(p[2] for p in sports.values())
     z.append(f"| **Total** | **{n_total}** | **{duration(timedelta(minutes=min_total))}** | "
              f"**{km_text(km_total)}** |")
-    z += ["", f"Sport on {len({d for d, _ in acts})} of {(end_date - start_date).days + 1} days. "
-          "Strava does not count steps.", ""]
+    z += ["", f"Sport on {len({d for d, _ in acts})} of {(end_date - start_date).days + 1} days."
+          + only_gym, ""]
 
     if (end_date - start_date).days > 7:
         z += ["| Week | Sessions | Time |", "|---|---:|---:|"]
@@ -1006,16 +1076,16 @@ def section_sport(start_date, end_date, strava):
                  f"{duration(timedelta(minutes=int(a.get('min') or 0)))} | {km_text(km)} | {ex_text} |")
 
     if exercises:
-        z += ["", "### Gym exercises (from Hevy, without warm-up sets)", "",
-              "| Exercise | Sessions | Sets | Heaviest set | First → last session |", "|---|---:|---:|---|---|"]
+        z += ["", "### Gym exercises (without warm-up sets)", "",
+              "| Exercise | Sessions | Sets | Best set | First → last session |", "|---|---:|---:|---|---|"]
         for name, entries in sorted(exercises.items(), key=lambda kv: (-len(kv[1]), kv[0])):
             weighted = [e for e in entries if e[1] is not None]
-            best = max(weighted, key=lambda e: (e[1], e[2])) if weighted else None
+            best = max(weighted, key=lambda e: strength(name, e[1], e[2])) if weighted else None
             progress = (f"{set_text(entries[0][1], entries[0][2])} → {set_text(entries[-1][1], entries[-1][2])}"
                         if len(entries) > 1 else "")
             z.append(f"| {cell(name)} | {len(entries)} | {sum(e[3] for e in entries)} | "
                      f"{set_text(best[1], best[2]) + ' (' + short_day(best[0]) + ')' if best else '–'} | {progress} |")
-    return z + running_part(start_date, end_date, strava)
+    return z + running_part(start_date, end_date, sport)
 
 
 # ---------- Comparison ----------
@@ -1061,7 +1131,7 @@ def first_claude_day():
     return min(days) if days else None
 
 
-def section_comparison(kind, start_date, end_date, strava, today):
+def section_comparison(kind, start_date, end_date, sport, today):
     p_start, p_end, label = previous_period(kind, start_date)
     word = "week" if kind == "week" else "month"
     z = [f"## Comparison with the previous {word} ({label})", "",
@@ -1094,22 +1164,23 @@ def section_comparison(kind, start_date, end_date, strava, today):
         row("claude.ai chats", len(now_chats), len(before_chats or {}))
 
     heavier = []
-    if strava is not None:
-        now_acts, _ = sport_activities(start_date, end_date, strava)
-        before_acts, _ = sport_activities(p_start, p_end, strava)
+    has_sport = sport is not None and not any(a.get("error") for a in sport)
+    if has_sport:
+        now_acts, _ = sport_activities(start_date, end_date, sport)
+        before_acts, _ = sport_activities(p_start, p_end, sport)
         now_sp, before_sp = per_sport(now_acts), per_sport(before_acts)
         row("**Sport sessions**", len(now_acts), len(before_acts), lambda n: f"**{n}**")
         row("Sport time", timedelta(minutes=sum(v[1] for v in now_sp.values())),
             timedelta(minutes=sum(v[1] for v in before_sp.values())), duration)
-        for sport in sorted(set(now_sp) | set(before_sp), key=lambda s: -now_sp.get(s, [0, 0, 0])[1]):
-            n, b = now_sp.get(sport, [0, 0, 0.0]), before_sp.get(sport, [0, 0, 0.0])
-            z.append(f"| – {cell(sport)} | {sport_text(*n)} | {sport_text(*b)} | {change(n[0], b[0])} |")
+        for s in sorted(set(now_sp) | set(before_sp), key=lambda s: -now_sp.get(s, [0, 0, 0])[1]):
+            n, b = now_sp.get(s, [0, 0, 0.0]), before_sp.get(s, [0, 0, 0.0])
+            z.append(f"| – {cell(s)} | {sport_text(*n)} | {sport_text(*b)} | {change(n[0], b[0])} |")
         now_best, before_best = heaviest_sets(now_acts), heaviest_sets(before_acts)
         heavier = [f"{cell(name)} {set_text(*before_best[name])} → {set_text(*best)}"
                    for name, best in sorted(now_best.items())
-                   if name in before_best and best > before_best[name]]
+                   if name in before_best and strength(name, *best) > strength(name, *before_best[name])]
     if heavier:
-        z += ["", f"Gym, heaviest set better than in the previous {word} (more weight or more reps): "
+        z += ["", f"Gym, best set better than in the previous {word} (more weight, on assisted exercises less help, or more reps): "
               + "; ".join(heavier)]
 
     notes = []
@@ -1129,8 +1200,8 @@ def section_comparison(kind, start_date, end_date, strava, today):
     if missing:
         notes.append(f"_No time is known for {len(missing)} claude.ai chat(s) of the previous {word} (logged by "
                      "title only), so it has less chat time; do not read that as a real change._")
-    if strava is None:
-        notes.append("_No Strava data, so no sport comparison._")
+    if not has_sport and (SPORT_NAMES or sport is not None):
+        notes.append("_No sport data, so no sport comparison._")
     return z + ([""] + notes if notes else [])
 
 
@@ -1162,12 +1233,16 @@ def period(kind, value, today):
     return first, last, f"Month {MONTH_NAMES[month - 1]} {year}", os.path.join(MONTHS, f"{year}-{month:02d}.md")
 
 
-def data(kind, value=None, today=None, strava=None):
+def data(kind, value=None, today=None, sport=None):
     today = today or date.today()
     start_date, end_date, title, path = period(kind, value, today)
+    if sport is not None:
+        sport = [with_beats(a) for a in sport if isinstance(a, dict)]
+        if HAS_HEVY:  # the period before too, for the comparison
+            sport += read_hevy(previous_period(kind, start_date)[0])
     names = {**{a: a for a in AREAS}, **(SETTINGS.get("area_names") or {})}
     z = [f"# Data for the review · {title}", "",
-         f"Review language: {SETTINGS.get('review_language') or 'English'}. Area names to use: "
+         f"Review language: {LANGUAGE}. Chat language: {SETTINGS.get('chat_language') or LANGUAGE}. Area names to use: "
          + ", ".join(f"{a} = {names[a]}" for a in AREAS) + ".",
          f"Save the review as: `{os.path.relpath(path, BASE)}`", ""]
     for section in (lambda: section_working_time(start_date, end_date, kind == "month"),
@@ -1175,8 +1250,8 @@ def data(kind, value=None, today=None, strava=None):
                     lambda: section_git(start_date, end_date),
                     lambda: section_uni_files(start_date, end_date),
                     lambda: section_timetable(start_date, end_date),
-                    lambda: section_sport(start_date, end_date, strava),
-                    lambda: section_comparison(kind, start_date, end_date, strava, today)):
+                    lambda: section_sport(start_date, end_date, sport),
+                    lambda: section_comparison(kind, start_date, end_date, sport, today)):
         try:
             z += section()
         except Exception as e:
@@ -1663,24 +1738,16 @@ def cleanup(today=None):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    strava = None
-    if "--strava" in a:
-        i = a.index("--strava")
-        source = a[i + 1] if len(a) > i + 1 else "-"
-        del a[i:i + 2]
-        if source == "-":
-            strava = read_strava(sys.stdin)
-        else:
-            with open(source, encoding="utf-8") as fh:
-                strava = read_strava(fh)
+    sport = None  # not queried
+    if "--sport" in a:
+        i = a.index("--sport")
+        listed = a[i + 1:i + 2] == ["-"]
+        del a[i:i + 1 + listed]
+        sport = read_list(sys.stdin) if listed else []
     if a[:1] == ["data"] and len(a) >= 2 and a[1] in ("week", "month"):
-        data(a[1], a[2] if len(a) > 2 else None, strava=strava)
-    elif a[:1] == ["strava-query"] and len(a) >= 2 and a[1] in ("week", "month"):
-        start_date, end_date, _, _ = period(a[1], a[2] if len(a) > 2 else None, date.today())
-        start_date = previous_period(a[1], start_date)[0]  # the previous period too, for the comparison
-        runs_from = min(start_date, end_date - timedelta(days=RUN_TREND_DAYS))  # older runs for the trend
-        print(STRAVA_JS.replace("__FROM__", start_date.isoformat()).replace("__TO__", end_date.isoformat())
-              .replace("__RUNS_FROM__", runs_from.isoformat()))
+        data(a[1], a[2] if len(a) > 2 else None, sport=sport)
+    elif a[:1] == ["sport-query"] and len(a) >= 2 and a[1] in ("week", "month"):
+        sport_query(a[1], a[2] if len(a) > 2 else None)
     elif a[:1] == ["titles"] and len(a) >= 2 and a[1] in ("week", "month"):
         titles(a[1], a[2] if len(a) > 2 else None)
     elif a == ["save-titles"]:
@@ -1688,7 +1755,7 @@ if __name__ == "__main__":
     elif a[:1] == ["chat-query"] and (len(a) == 1 or (len(a) == 2 and a[1].isdigit())):
         chat_query(int(a[1]) if len(a) == 2 else None)
     elif a == ["save-chats"]:
-        save_chats(read_strava(sys.stdin))  # the result may also arrive wrapped in a JSON string
+        save_chats(read_list(sys.stdin))  # the result may also arrive wrapped in a JSON string
     elif a == ["sort-chats"]:
         sort_chats(json.load(sys.stdin))
     elif a == ["projects"]:

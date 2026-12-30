@@ -23,7 +23,7 @@ Both reviews use the same layout, so they are quick to scan:
 | **Overview** | A few sentences on how the period went and a small table with the active time per area. |
 | **💼 Work** | A table per project (active time, days, commits) and what moved forward, summarised from your commit messages. |
 | **🎓 Uni** | A table per subject: active time at the computer, hours of your timetable and both together, plus a line on what happened in each subject. |
-| **🏠 Private** | Private projects (e.g. a hobby website) and, as **🏃 Sport**, your Strava activities: sessions, time and distance per sport; for the gym (logged with [Hevy](https://www.hevyapp.com/) and synced to Strava) the workouts, working sets and exercises that got heavier. Runs with a pulse recording also get pace, pulse and heartbeats per km, with a trend. |
+| **🏠 Private** | Private projects (e.g. a hobby website) and, as **🏃 Sport**, your activities from the sport source you choose (see [Sport sources](#sport-sources)): sessions, time and distance per sport; from [Hevy](https://www.hevyapp.com/) also working sets and exercises that got heavier; for runs with a pulse also pace, pulse and heartbeats per km, with a trend. |
 | **💡 Notable** | One or two observations, e.g. very long days, a lot of work after midnight, subjects that were left lying, or apps that could not be assigned. |
 | **📈 Compared with last week / month** | At the very end: a compact table with last period, this period and the change (▲/▼) for every area, commits and sport, plus two or three sentences on what changed most. |
 
@@ -35,7 +35,7 @@ Only active time counts as hours (see below). The **monthly review** additionall
 - two or three points for the next month,
 - housekeeping: it checks that the chat log task runs and archives its leftover chats.
 
-If a source is not set up or fails (e.g. you are logged out of Strava), the review says so in
+If a source is not set up or fails (e.g. a connector is missing), the review says so in
 one sentence and carries on with the rest. If the previous period has less data (e.g. app
 tracking started in the middle of it), the comparison says so instead of reporting it as a
 real change.
@@ -91,8 +91,7 @@ overview (key figures, where the time went, time and commits per project, timeta
 subject, sport and a comparison with the period before; only if a visualizer tool is
 available), then the review itself. The run is not archived, so you find the review in the
 sidebar as soon as your Mac is on. The last step of the prompts in `tasks/` says what the
-overview contains and in which language the chat is written (German in the copies here);
-change it there.
+overview contains; the language of the chat is `chat_language` in `settings.json`.
 
 The saved file stays the full record, and the monthly review reads the weekly files. If you
 would rather read the review in a normal Claude chat, for example to get a notification on
@@ -117,7 +116,7 @@ your phone, a scheduled task there can show the saved file instead:
 | Git and GitHub | Your commits in local repos; commits, PRs and issues via the `gh` CLI | What moved forward per project |
 | Study folders | Files changed in the period | Uni activity per subject |
 | Timetable | Your personal iCal link | Attendance hours per course |
-| Strava | Your activities and, for runs, the pulse recording, read in the Claude app's built-in browser during the review | Sport, gym exercises and running performance |
+| Sport sources | Your activities, fetched with a Claude connector (e.g. Hevy or Strava) during the review | Sport, gym exercises and running performance |
 
 Each source is optional; whatever is not set up is skipped.
 
@@ -156,13 +155,28 @@ Each source is optional; whatever is not set up is skipped.
 - Simultaneous time (two Claude sessions, Claude Code and a chat, or Claude Code and an IDE) only
   counts once.
 
+## Sport sources
+
+Sport is optional. Choose one or more sources with `sport_sources` in `settings.json` and connect
+them once under *Connectors* in the Claude app; after that no login in a browser is needed.
+
+| Value | What you get | Good to know |
+|---|---|---|
+| `"hevy"` | Gym workouts with exercises, sets and weights | Hevy's connector docs ask for no paid plan. Hevy does not know runs or other sports. |
+| `"strava"` | All activities, and the pulse of runs if the connector returns it | Strava's connector needs a [Strava subscription](https://support.strava.com/en-us/articles/15401531-strava-mcp-connector). Not tested yet, reports are welcome. |
+| another name | Whatever the Claude connector with that name returns | Not tested. Claude passes the activities on in the same simple format as for Strava. |
+
+- `["hevy", "strava"]` uses both; weight training then only comes from Hevy, so it does not count twice.
+- `[]` (or no entry) leaves sport out.
+- The reviews do not read strava.com in the browser: Strava's
+  [API policy](https://www.strava.com/legal/api_policy) forbids automated reading of the website.
+
 ## Running performance
 
-For every run with a pulse recording the review shows **heartbeats per km** (average pulse ×
-pace): how many heartbeats one kilometre costs. Lower is better. The number falls when you run
+This needs a sport source that knows runs and their pulse (Hevy does not). For every run with a
+pulse the review shows **heartbeats per km** (average pulse × pace): how many heartbeats one kilometre costs. Lower is better. The number falls when you run
 the same pace with a lower pulse, or faster with the same pulse, so it shows progress that pace
-alone would miss. Pulse and pace are taken from the stretches in motion that have a pulse
-reading, from the recording of the run on Strava.
+alone would miss. It is worked out from the average pulse, the time in motion and the distance.
 
 The trend compares the median of the last 4 runs with the 4 before them (from the last 120
 days; 3 against 3 while there are fewer than 8 runs, and no trend under 6), outdoor and
@@ -174,8 +188,8 @@ Single runs differ by a few percent (sleep, heat, breaks), so a change under 3 %
 
 - macOS, Python 3.9 or newer (the built-in `/usr/bin/python3` is fine), no extra packages.
 - The Claude desktop app with scheduled tasks and the built-in browser.
-- Optional: ActivityWatch, the [GitHub CLI](https://cli.github.com/) (`gh`, logged in), a Strava
-  account, an iCal link to your timetable, ONLYOFFICE.
+- Optional: ActivityWatch, the [GitHub CLI](https://cli.github.com/) (`gh`, logged in), an account
+  with a sport source (see [Sport sources](#sport-sources)), an iCal link to your timetable, ONLYOFFICE.
 
 ## Setup
 
@@ -200,15 +214,18 @@ Single runs differ by a few percent (sleep, heat, breaks), so a change under 3 %
    | `monthly-review` | 1st of the month, 8:00 |
    | `log-claude-chats` | daily 0:00 |
 
-6. Log in to Strava and claude.ai once in the Claude app's built-in browser.
+6. Log in to claude.ai once in the Claude app's built-in browser. If you want sport in the reviews,
+   connect your sport source once under *Connectors* in the Claude app.
 
-To check everything, run `python3 review.py data week` and read the output.
+To check everything, run `python3 review.py data week` and read the output (without sport: that only
+comes in when Claude has fetched it just before).
 
 ## settings.json
 
 | Key | Meaning |
 |---|---|
 | `review_language` | Language Claude writes the review in, e.g. `"English"`. |
+| `chat_language` | Optional: another language for showing the review in the chat (default: `review_language`). |
 | `area_names` | Names the review uses for the areas Work, Uni, Private and Other. |
 | `work_dir` | Folder with everything work related. Files directly in it (invoices etc.) count as Work/Admin. |
 | `work_projects_dir` | Folder whose subfolders are your work projects (defaults to `work_dir`). Copies like `MyApp-feature` count as `MyApp`. |
@@ -220,6 +237,7 @@ To check everything, run `python3 review.py data week` and read the output.
 | `keywords` | `"Area/Project"` (or just `"Area"`) → words in window titles, e.g. browser tabs. |
 | `timetable_ical` | iCal link of your timetable. Keep it private; `settings.json` is never committed. |
 | `timetable_subjects` | Course code → subject, e.g. `{"DB": "Databases"}` counts the course `07_DB2VO` as Databases. Courses without a match get their own row. |
+| `sport_sources` | Where sport comes from, e.g. `["hevy"]`, see [Sport sources](#sport-sources). `[]` leaves sport out. |
 | `context_default` | Optional `"Area"` or `"Area/Project"` for generic titles like "ChatGPT" when no course or other activity is around them, e.g. `"Uni"`. Without it, that time stays unassigned. |
 
 Everything else falls into Other, named after its top folder in your home directory. A Claude
@@ -232,22 +250,22 @@ session there is sorted by its title, see "How the hours are counted".
 | `common.py` | Settings and the mapping from folders to area and project. |
 | `export.py` | Hourly: writes the spans in which you were active in Claude Code to `claude-activity.csv`, remembers the titles of sessions outside your folders (`sessions.csv`) and records which documents were opened in ONLYOFFICE (`documents.csv`). |
 | `activitywatch.py` | Reads app and window activity from ActivityWatch and assigns it. |
-| `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), `strava-query` builds the Strava query, `titles` and `save-titles` sort window titles and Claude sessions outside your folders (decisions in `titles.csv`), `save-chats`, `sort-chats` and `projects` are used by the chat log task, `chat-query` is for exact chat times by hand (times in `chat-activity.csv`, days and areas in `chats.csv`), `cleanup` deletes old data. |
+| `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), with `--sport` including the sport Claude has just fetched, `sport-query` tells Claude what to fetch from the sport sources, `titles` and `save-titles` sort window titles and Claude sessions outside your folders (decisions in `titles.csv`), `save-chats`, `sort-chats` and `projects` are used by the chat log task, `chat-query` is for exact chat times by hand (times in `chat-activity.csv`, days and areas in `chats.csv`), `cleanup` deletes old data. |
 | `tasks/` | Prompts of the three scheduled tasks. |
 
 ## Privacy and cleanup
 
 Everything stays on your Mac; the only network requests go to GitHub (via `gh`), your
-timetable link and, in the Claude app's browser, Strava and claude.ai. Your data files
+timetable link, claude.ai (in the Claude app's browser) and your sport sources (through Claude's connectors). Your data files
 (`settings.json`, the CSVs, `weeks/`, `months/`) are in `.gitignore`.
 
 - No message or chat content is stored, only times, folder names, chat titles (with the id
   claude.ai gives a chat), the window titles Claude sorted (`titles.csv`) and the titles of Claude
   sessions outside your project folders (`sessions.csv`). The chat log only
   reads the list of recent chats and never opens a chat.
-- Strava activities are read during the review and never written to disk. Of a run's pulse
-  recording only summary numbers leave the browser: the average pulse, the heartbeats per km
-  and the time and distance they were measured over.
+- Sport is fetched during the review. The scripts store no copy of it; Hevy workouts are read from
+  the local transcript Claude Code keeps of that session. Claude is told only to read from the
+  connectors, even if they could also change something.
 - The CSVs (including `titles.csv`) and ActivityWatch entries keep only the current and the two
   previous months (enough for the monthly review to compare the past month with the one before).
 - The reviews are saved as Markdown in `weeks/` and `months/`. A weekly review is deleted a week
@@ -258,7 +276,7 @@ timetable link and, in the Claude app's browser, Strava and claude.ai. Your data
 
 ## Caveats
 
-- It reads Claude Code's local transcripts, the internal web endpoints of Strava and the page
-  with your recent chats on claude.ai; all of them can change without notice. If the page
+- It reads Claude Code's local transcripts, the answers of the sport connectors and the
+  page with your recent chats on claude.ai; all of them can change without notice. If the page
   changes, the chat log reports an error or finds no chats, and the reviews carry on without chat times.
 - Paths for ONLYOFFICE assume macOS.
