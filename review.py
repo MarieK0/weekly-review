@@ -6,7 +6,8 @@ Usage:
                                            settings.json ("sport_sources") before the review
   review.py data week [YYYY-Www] [--sport [-]]   data for one week (default: the last full week);
                                            with --sport also the sport Claude has just fetched:
-                                           Hevy is read from the transcript (read_hevy), other
+                                           Hevy is read from the transcript (read_hevy),
+                                           HealthFit from its files (healthfit.py), other
                                            sources as a JSON list from stdin (--sport -)
   review.py data month [YYYY-MM] [--sport [-]]   the same for a month (default: previous month)
   review.py save-chats < chats.json        stores the chats read from the list on claude.ai/recents
@@ -54,7 +55,7 @@ from common import (AREAS, BASE, PRIVATE_DIRS, REPO_SUBJECTS, SETTINGS, TERM_FOL
                     WORK_DIR, WORK_PROJECTS, area_order, classify, iso, keep_from, local_date,
                     target)
 from export import BREAK_MIN, CSV, FLAT_MIN, SESSIONS, TRANSCRIPTS, plain_text
-import activitywatch
+import activitywatch, healthfit
 
 WEEKS = os.path.join(BASE, "weeks")
 MONTHS = os.path.join(BASE, "months")
@@ -746,11 +747,12 @@ def course_subject(title):
     return None
 
 
-SPORT_SOURCES = SETTINGS.get("sport_sources") or []  # "hevy" or the name of another Claude connector
+SPORT_SOURCES = SETTINGS.get("sport_sources") or []  # "hevy", "healthfit" or the name of another Claude connector
 if isinstance(SPORT_SOURCES, str):
     SPORT_SOURCES = [SPORT_SOURCES]
-SPORT_NAMES = [s.strip().title() for s in SPORT_SOURCES]
+SPORT_NAMES = [{"healthfit": "HealthFit"}.get(s.strip().lower(), s.strip().title()) for s in SPORT_SOURCES]
 HAS_HEVY = "Hevy" in SPORT_NAMES
+HAS_HEALTHFIT = "HealthFit" in SPORT_NAMES
 HEVY_TOOL = "__get_user_workouts"  # the Hevy connector's tool; the id in front of it differs per account
 HEVY_HOURS = 3  # only results fetched this recently count, so a review never uses old ones
 RUN_TREND_DAYS = 120  # the running trend covers this many days before the end of the period
@@ -775,11 +777,14 @@ def sport_query(kind, value=None):
     """Prints what Claude has to fetch for the review from the sources in "sport_sources"."""
     start_date, end_date, _, _ = period(kind, value, date.today())
     first = previous_period(kind, start_date)[0]  # the previous period too, for the comparison
-    others = [n for n in SPORT_NAMES if n != "Hevy"]
+    others = [n for n in SPORT_NAMES if n not in ("Hevy", "HealthFit")]
     if not SPORT_NAMES:
         print("No sport source is set up. Nothing to fetch; run review.py data without --sport.")
         return
-    print("Only read from these connectors; never create, change or delete anything there.")
+    if HAS_HEVY or others:
+        print("Only read from these connectors; never create, change or delete anything there.")
+    if HAS_HEALTHFIT:
+        print("\nHealthFit: nothing to fetch, review.py reads its files itself.")
     if HAS_HEVY:
         print(f"""
 Hevy: call the connector's tool get_user_workouts (full name mcp__<id>{HEVY_TOOL}; if it is not loaded
@@ -894,7 +899,8 @@ def hevy_activity(w, start, end):
         kg, reps = max(weighted, key=lambda kr: strength(name, *kr)) if weighted else (None, None)
         exercises.append([name, kg, reps, len(sets)])
     return {"date": start.date().isoformat(), "sport": "Gym", "title": str(w.get("title") or "").strip(),
-            "min": round((end - start).total_seconds() / 60), "km": round(metres / 1000, 2), "exercises": exercises}
+            "min": round((end - start).total_seconds() / 60), "km": round(metres / 1000, 2), "exercises": exercises,
+            "start": start.astimezone(), "end": end.astimezone()}
 
 
 def strength(name, kg, reps):
@@ -1040,7 +1046,9 @@ def section_sport(start_date, end_date, sport):
     only_gym = " Hevy only records gym workouts, so other sports (e.g. runs) are not known." if SPORT_NAMES == ["Hevy"] else ""
     acts, errors = sport_activities(start_date, end_date, sport)
     if errors:
-        return z + [f"_Problem: {'; '.join(errors)}. So no sport data._"]
+        z += [f"_Problem: {'; '.join(errors)}. So sport is incomplete here._", ""]
+    if not acts and errors:
+        return z
     if not acts:
         return z + ["No activities in this period." + only_gym]
 
@@ -1201,7 +1209,7 @@ def section_comparison(kind, start_date, end_date, sport, today):
         notes.append(f"_No time is known for {len(missing)} claude.ai chat(s) of the previous {word} (logged by "
                      "title only), so it has less chat time; do not read that as a real change._")
     if not has_sport and (SPORT_NAMES or sport is not None):
-        notes.append("_No sport data, so no sport comparison._")
+        notes.append("_Sport data is missing or incomplete, so no sport comparison._")
     return z + ([""] + notes if notes else [])
 
 
@@ -1236,10 +1244,16 @@ def period(kind, value, today):
 def data(kind, value=None, today=None, sport=None):
     today = today or date.today()
     start_date, end_date, title, path = period(kind, value, today)
+    if not SPORT_NAMES and not sport:
+        sport = None  # no source set up
     if sport is not None:
         sport = [with_beats(a) for a in sport if isinstance(a, dict)]
         if HAS_HEVY:  # the period before too, for the comparison
             sport += read_hevy(previous_period(kind, start_date)[0])
+        if HAS_HEALTHFIT:  # older runs too, for the running trend
+            sport += healthfit.workouts(min(previous_period(kind, start_date)[0],
+                                            end_date - timedelta(days=RUN_TREND_DAYS)),
+                                        [a for a in sport if a.get("start") and a.get("end")])
     names = {**{a: a for a in AREAS}, **(SETTINGS.get("area_names") or {})}
     z = [f"# Data for the review · {title}", "",
          f"Review language: {LANGUAGE}. Chat language: {SETTINGS.get('chat_language') or LANGUAGE}. Area names to use: "

@@ -163,20 +163,31 @@ them once under *Connectors* in the Claude app; after that no login in a browser
 | Value | What you get | Good to know |
 |---|---|---|
 | `"hevy"` | Gym workouts with exercises, sets and weights | Hevy's connector docs ask for no paid plan. Hevy does not know runs or other sports. |
+| `"healthfit"` | All workouts in Apple Health, e.g. from an Apple Watch: runs with distance and pulse, hikes, rides … | Needs the iPhone app [HealthFit](https://apps.apple.com/app/healthfit/id1202650514) (paid once). No connector and no login: it exports to iCloud Drive, and `healthfit.py` reads the files on your Mac. See below. |
 | `"strava"` | All activities, and the pulse of runs if the connector returns it | Strava's connector needs a [Strava subscription](https://support.strava.com/en-us/articles/15401531-strava-mcp-connector). Not tested yet, reports are welcome. |
 | another name | Whatever the Claude connector with that name returns | Not tested. Claude passes the activities on in the same simple format as for Strava. |
 
+- `["hevy", "healthfit"]` uses both: exercises from Hevy, everything else from HealthFit. A workout
+  that several apps wrote to Apple Health only counts once.
 - `["hevy", "strava"]` uses both; weight training then only comes from Hevy, so it does not count twice.
 - `[]` (or no entry) leaves sport out.
 - The reviews do not read strava.com in the browser: Strava's
   [API policy](https://www.strava.com/legal/api_policy) forbids automated reading of the website.
+
+To set up HealthFit on the iPhone (names may differ a little between versions): allow it to read
+Apple Health; in the *More* tab turn on *iCloud Drive* under *Other Platforms* with FIT as the format;
+set *Synchronization* in its settings to *Automatic*; allow *Background App Refresh* for it in the iOS
+settings. Older workouts can be selected in the list and exported to iCloud Drive once. With
+`fit_dir` in `settings.json` any other folder with FIT files is read instead (not tested).
 
 ## Running performance
 
 This needs a sport source that knows runs and their pulse (Hevy does not). For every run with a
 pulse the review shows **heartbeats per km** (average pulse × pace): how many heartbeats one kilometre costs. Lower is better. The number falls when you run
 the same pace with a lower pulse, or faster with the same pulse, so it shows progress that pace
-alone would miss. It is worked out from the average pulse, the time in motion and the distance.
+alone would miss. From HealthFit it is worked out from the recording,
+over the stretches in motion that have a pulse reading; from other sources from the average pulse, the
+time in motion and the distance.
 
 The trend compares the median of the last 4 runs with the 4 before them (from the last 120
 days; 3 against 3 while there are fewer than 8 runs, and no trend under 6), outdoor and
@@ -237,7 +248,7 @@ comes in when Claude has fetched it just before).
 | `keywords` | `"Area/Project"` (or just `"Area"`) → words in window titles, e.g. browser tabs. |
 | `timetable_ical` | iCal link of your timetable. Keep it private; `settings.json` is never committed. |
 | `timetable_subjects` | Course code → subject, e.g. `{"DB": "Databases"}` counts the course `07_DB2VO` as Databases. Courses without a match get their own row. |
-| `sport_sources` | Where sport comes from, e.g. `["hevy"]`, see [Sport sources](#sport-sources). `[]` leaves sport out. |
+| `sport_sources` | Where sport comes from, e.g. `["hevy", "healthfit"]`, see [Sport sources](#sport-sources). `[]` leaves sport out. |
 | `context_default` | Optional `"Area"` or `"Area/Project"` for generic titles like "ChatGPT" when no course or other activity is around them, e.g. `"Uni"`. Without it, that time stays unassigned. |
 
 Everything else falls into Other, named after its top folder in your home directory. A Claude
@@ -250,6 +261,7 @@ session there is sorted by its title, see "How the hours are counted".
 | `common.py` | Settings and the mapping from folders to area and project. |
 | `export.py` | Hourly: writes the spans in which you were active in Claude Code to `claude-activity.csv`, remembers the titles of sessions outside your folders (`sessions.csv`) and records which documents were opened in ONLYOFFICE (`documents.csv`). |
 | `activitywatch.py` | Reads app and window activity from ActivityWatch and assigns it. |
+| `healthfit.py` | Reads the workouts HealthFit exports to iCloud Drive. |
 | `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), with `--sport` including the sport Claude has just fetched, `sport-query` tells Claude what to fetch from the sport sources, `titles` and `save-titles` sort window titles and Claude sessions outside your folders (decisions in `titles.csv`), `save-chats`, `sort-chats` and `projects` are used by the chat log task, `chat-query` is for exact chat times by hand (times in `chat-activity.csv`, days and areas in `chats.csv`), `cleanup` deletes old data. |
 | `tasks/` | Prompts of the three scheduled tasks. |
 
@@ -263,7 +275,8 @@ timetable link, claude.ai (in the Claude app's browser) and your sport sources (
   claude.ai gives a chat), the window titles Claude sorted (`titles.csv`) and the titles of Claude
   sessions outside your project folders (`sessions.csv`). The chat log only
   reads the list of recent chats and never opens a chat.
-- Sport is fetched during the review. The scripts store no copy of it; Hevy workouts are read from
+- Sport is read during the review. The scripts store no copy of it, and GPS positions in HealthFit's
+  files are ignored; Hevy workouts are read from
   the local transcript Claude Code keeps of that session. Claude is told only to read from the
   connectors, even if they could also change something.
 - The CSVs (including `titles.csv`) and ActivityWatch entries keep only the current and the two
