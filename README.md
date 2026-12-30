@@ -113,7 +113,7 @@ your phone, a scheduled task there can show the saved file instead:
 | Claude Code | Local transcripts in `~/.claude/projects`: only timestamps, the project folder and, for sessions outside your folders, the title the Claude app shows; no content | Active hours with Claude |
 | [ActivityWatch](https://activitywatch.net/) | Active app and window title while you are at the computer | Hours in other apps (IDEs, Office, browser …) |
 | ONLYOFFICE | Its list of recently opened documents | Assigning Office time to the right folder |
-| claude.ai | Titles of your recent chats and the times of the messages, no content (read in the Claude app's built-in browser) | Chats per area and active hours in chats |
+| claude.ai | Titles of your recent chats and when each was last active, no content (read from the list of recent chats in the Claude app's built-in browser) | Chats per area and active hours in chats |
 | Git and GitHub | Your commits in local repos; commits, PRs and issues via the `gh` CLI | What moved forward per project |
 | Study folders | Files changed in the period | Uni activity per subject |
 | Timetable | Your personal iCal link | Attendance hours per course |
@@ -127,9 +127,11 @@ Each source is optional; whatever is not set up is skipped.
   (you were reading, testing and writing). If you write while Claude is still working, the time
   since your previous message counts. Gaps over 30 minutes count as a flat 5 minutes. Time in
   which Claude worked on its own does not count, and scheduled runs do not count either.
-- **claude.ai chats:** the same rule, from the times of the messages: for each of your messages
-  the time since Claude's reply, gaps over 30 minutes as a flat 5 minutes. It does not matter
-  where you chatted (Claude app, website or phone). A chat counts as working time if its title
+- **claude.ai chats:** the daily chat log sees when each chat was last active, so every chat
+  counts as a flat 5 minutes per day you used it: a minimum, not the exact time. (Claude may read
+  pages on claude.ai but not run scripts there, which exact times would need. You can still get
+  them: run the output of `review.py chat-query` yourself in your browser's console on claude.ai
+  and pass the result to `review.py save-chats`.) It does not matter where you chatted (Claude app, website or phone). A chat counts as working time if its title
   puts it in Uni, Work or one of your private projects; other private chats and unclear ones
   are listed in the review with their time, but add no hours. Windows of the Claude app itself
   are not counted, they would double Claude Code and the chats.
@@ -230,7 +232,7 @@ session there is sorted by its title, see "How the hours are counted".
 | `common.py` | Settings and the mapping from folders to area and project. |
 | `export.py` | Hourly: writes the spans in which you were active in Claude Code to `claude-activity.csv`, remembers the titles of sessions outside your folders (`sessions.csv`) and records which documents were opened in ONLYOFFICE (`documents.csv`). |
 | `activitywatch.py` | Reads app and window activity from ActivityWatch and assigns it. |
-| `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), `strava-query` builds the Strava query, `titles` and `save-titles` sort window titles and Claude sessions outside your folders (decisions in `titles.csv`), `chat-query`, `save-chats`, `sort-chats` and `projects` are used by the chat log task (times in `chat-activity.csv`, days and areas in `chats.csv`), `cleanup` deletes old data. |
+| `review.py` | `data week\|month` prints all data for a period as Markdown (ending with the comparison with the previous period), `strava-query` builds the Strava query, `titles` and `save-titles` sort window titles and Claude sessions outside your folders (decisions in `titles.csv`), `save-chats`, `sort-chats` and `projects` are used by the chat log task, `chat-query` is for exact chat times by hand (times in `chat-activity.csv`, days and areas in `chats.csv`), `cleanup` deletes old data. |
 | `tasks/` | Prompts of the three scheduled tasks. |
 
 ## Privacy and cleanup
@@ -241,8 +243,8 @@ timetable link and, in the Claude app's browser, Strava and claude.ai. Your data
 
 - No message or chat content is stored, only times, folder names, chat titles (with the id
   claude.ai gives a chat), the window titles Claude sorted (`titles.csv`) and the titles of Claude
-  sessions outside your project folders (`sessions.csv`). The chat log reads
-  the times of the messages in the browser and never passes on their text.
+  sessions outside your project folders (`sessions.csv`). The chat log only
+  reads the list of recent chats and never opens a chat.
 - Strava activities are read during the review and never written to disk. Of a run's pulse
   recording only summary numbers leave the browser: the average pulse, the heartbeats per km
   and the time and distance they were measured over.
@@ -256,7 +258,7 @@ timetable link and, in the Claude app's browser, Strava and claude.ai. Your data
 
 ## Caveats
 
-- It reads Claude Code's local transcripts and the internal web endpoints of Strava and
-  claude.ai; all of them can change without notice. If claude.ai's change, the chat log reports
-  an error or finds no chats, and the reviews carry on without chat times.
+- It reads Claude Code's local transcripts, the internal web endpoints of Strava and the page
+  with your recent chats on claude.ai; all of them can change without notice. If the page
+  changes, the chat log reports an error or finds no chats, and the reviews carry on without chat times.
 - Paths for ONLYOFFICE assume macOS.

@@ -1,20 +1,21 @@
 ---
 name: log-claude-chats
-description: Logs when I was active in the last days' claude.ai chats, with title and area, for the weekly review, then archives itself.
+description: Logs which claude.ai chats I used in the last days and when, with title and area, for the weekly review, then archives itself.
 ---
 
-Log my claude.ai chats of the last days for my weekly review. Only the times of my messages, the title, the area and the subject are stored, no content.
+Log my claude.ai chats of the last days for my weekly review. Only the time each chat was last active, its title, the area and the subject are stored, no content.
 
-1. Get the query:
-   cd ~/weekly-review && /usr/bin/python3 review.py chat-query
-   This prints a JavaScript snippet. First read the skill "anthropic-skills:built-in-browser". Then open https://claude.ai/recents in the built-in browser (tools mcp__Claude_Browser__*) and run the snippet there unchanged with mcp__Claude_Browser__javascript_tool. I am logged in there. The result is a JSON list with one entry per chat I wrote in during the last 7 days: its title and the times of my messages, no content. An empty list means there were no chats.
-   If you get a login page instead, or the result contains an "error": type nothing, click nothing, skip steps 2 and 3, answer only with one sentence saying that the claude.ai login in the built-in browser has expired and I need to log in again, and do NOT archive this session.
+1. Read the list of my recent chats:
+   First read the skill "anthropic-skills:built-in-browser". Then open https://claude.ai/recents in the built-in browser (tools mcp__Claude_Browser__*) and read it with mcp__Claude_Browser__read_page. I am logged in there. On claude.ai you may only read: do not run JavaScript, click or type there, and do not try another browser or another way to get more. Do not open any chat.
+   The main part of the page is a table with day headings ("Heute", "Gestern", "Donnerstag, 24. Dez.") and the entries of each day. If it is still loading, wait a few seconds and read it again. If the result is cut short, read the main part again with a larger max_chars.
+   You need every entry whose link starts with /chat/ under the headings of the last 7 days: the id from its link, its title and its time (e.g. "09:15" after "Aktualisiert"). Leave out everything else (artifacts, designs, scheduled tasks) and the entries under "Heute": they only show how long ago they were, and the next run gets them with their time.
+   If you get a login page instead: type nothing, click nothing, skip steps 2 and 3, answer only with one sentence saying that the claude.ai login in the built-in browser has expired and I need to log in again, and do NOT archive this session. If the page has no such table or cannot be read, skip steps 2 and 3 too, say in one sentence what you saw, and do NOT archive this session.
 
-2. Pass the result on: only the JSON list itself, from "[" to "]", without the lines the browser tool adds after it, and exactly as it is, every digit (the script checks that it arrived unchanged). The 'EOF' must be in single quotes so the shell does not substitute anything in the titles:
+2. If there are no such chats, there is nothing to store: go to step 5. Otherwise store them, with the day of the heading and the time as "last" (local time, YYYY-MM-DD HH:MM; get the year right around New Year). The 'EOF' must be in single quotes so the shell does not substitute anything in the titles:
    cd ~/weekly-review && /usr/bin/python3 review.py save-chats <<'EOF'
-   <the JSON list from step 1, unchanged>
+   [{"id": "<id from the link>", "title": "<title>", "last": "2026-12-24 09:15"}]
    EOF
-   This stores when I was active in each chat. If it reports a problem with a chat, run the snippet and this step once more.
+   Chats that are already in the log are recognised, so pass on all of them. If it reports a problem with a chat, check the entry on the page and run this step once more.
    It then lists the chats that have no area yet, with the known projects and subjects below. If it says "Nothing to sort", skip step 3.
 
 3. Assign each listed chat to an area by its title:

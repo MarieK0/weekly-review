@@ -9,10 +9,12 @@ Usage:
                                            with --strava - the result of the Strava query is
                                            read from stdin
   review.py data month [YYYY-MM] [--strava -]   the same for a month (default: previous month)
-  review.py chat-query [days]              JavaScript that reads title and message times of the
-                                           chats of the last days (default 7) on claude.ai
-  review.py save-chats < result.json       stores the result: when you were active in each chat
-                                           (chat-activity.csv, chats.csv); lists chats without area
+  review.py save-chats < chats.json        stores the chats read from the list on claude.ai/recents
+                                           [{id, title, last}] (chat-activity.csv, chats.csv);
+                                           lists chats without area
+  review.py chat-query [days]              optional, for exact times: JavaScript for you to run
+                                           yourself on claude.ai (Claude may not run scripts
+                                           there); save-chats takes its result too
   review.py sort-chats < areas.json        remembers the area and subject of those chats
   review.py projects                       known work projects, subjects and private folders
                                            (helps the chat log task to assign chats)
@@ -39,8 +41,8 @@ Cleanup:
 Only files named exactly like above are deleted.
 
 Claude Code time is only the time in which you were active (export.py explains how it is
-calculated), and the time in claude.ai chats is counted the same way from the times of the
-messages (chat_activity). Parallel sessions do not count twice. A Claude Code session outside
+calculated), and a claude.ai chat counts as FLAT_MIN per day it was last active on (_store_last),
+or the same way as Claude Code if the times of the messages are known (chat_activity). Parallel sessions do not count twice. A Claude Code session outside
 your project folders counts as Other until its title has been sorted with titles / save-titles,
 and towards that target from then on (session_target)."""
 import csv, json, os, re, subprocess, sys, urllib.request
@@ -71,8 +73,10 @@ WEEK_FILE = re.compile(r"^(\d{4})-W(\d{2})\.md$")
 MONTH_FILE = re.compile(r"^(\d{4})-(\d{2})\.md$")
 CHAT_COLUMNS = ["date", "title", "area", "subject", "id"]
 CHAT_TIME_COLUMNS = ["start_utc", "end_utc", "chat"]
-CHAT_DAYS = 7  # the chat log reads the chats of this many days on every run
+CHAT_DAYS = 7  # chat-query reads the chats of this many days by default
 CHAT_CHECK = 1000003  # checksum of the message times, see CHAT_JS and read_chat
+CHAT_ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+LAST_KNOWN_MIN = 10  # a chat logged up to this long before its last activity is complete: that was Claude's reply
 UNTITLED = "(untitled)"  # a chat claude.ai has not named yet; sorted once it has a title
 # A window title that says nothing by itself (decision "context", e.g. "ChatGPT") takes the
 # course running at that moment or the activity at most this far before or after it
@@ -482,7 +486,8 @@ def section_chats(start_date, end_date):
     z += ["", "_Active time in a chat is counted like in Claude Code: from Claude's reply to your next message, gaps "
           f"over {BREAK_MIN} min as a flat {FLAT_MIN} min. For Uni, Work and private projects it is already part of "
           "the working time above (simultaneous time only once); other private chats and unclear ones do not count "
-          "as working time._"]
+          "as working time. The daily chat log only sees when a chat was last active on a day, so such a day counts "
+          f"as a flat {FLAT_MIN} min per chat: the chat times are a minimum._"]
     missing = chats_without_times(start_date, end_date)
     if missing:
         z.append(f"_No time is known for {len(missing)} of these chats: they were logged by title only (before the "
@@ -1304,10 +1309,31 @@ def _store_title(rows, e):
     return 0 if known else 1
 
 
+def _store_last(rows, activity, e, today):
+    """Adds one chat of the list on claude.ai/recents: {"id", "title", "last": "YYYY-MM-DD HH:MM"},
+    the local time the chat was last active. Only that moment is known, so it counts as a single
+    message (FLAT_MIN), and not at all if the log already has the chat up to about then.
+    Chats last active today are left for the next run: the list shows a clock time only from the
+    next day on. Returns "stored", "known", "today" or None if the entry is not valid."""
+    chat = str(e.get("id") or "").strip().lower()
+    try:
+        last = datetime.strptime(str(e["last"]).strip().replace("T", " "), "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
+    if not CHAT_ID.match(chat) or last.date() > today:
+        return None
+    if last.date() == today:
+        return "today"
+    ends = [local(end) for c, end in activity if c == chat]
+    known = any(end and end >= last - timedelta(minutes=LAST_KNOWN_MIN) for end in ends)
+    _store_chat(rows, activity, chat, str(e.get("title") or "").strip(), [] if known else [(last.astimezone(), None)])
+    return "known" if known else "stored"
+
+
 def save_chats(entries, today=None):
-    """Stores the result of the chat query (chat-query): when you were active in each chat
-    (chat-activity.csv) and on which days (chats.csv). Then lists the chats that have no area
-    yet, numbered for sort-chats. The older form [{date, title, area, subject}] (chats logged by
+    """Stores when you were active in each chat (chat-activity.csv) and on which days (chats.csv),
+    from the list on claude.ai/recents (see _store_last) or from the result of the chat query
+    (chat-query). Then lists the chats that have no area yet, numbered for sort-chats. The older form [{date, title, area, subject}] (chats logged by
     title only, without times) is still accepted."""
     today = today or date.today()
     rows = read_chats() or []
@@ -1317,11 +1343,19 @@ def save_chats(entries, today=None):
             activity = {(r["chat"], r["end_utc"]): r.get("start_utc") or r["end_utc"]
                         for r in csv.DictReader(fh) if r.get("chat") and r.get("end_utc")}
     known, read, by_title, problems = len(activity), 0, None, []
+    listed = defaultdict(int)
     for e in entries:
         if not isinstance(e, dict):
             continue
         if e.get("error"):
             problems.append(str(e["error"]))
+        elif "last" in e:
+            result = _store_last(rows, activity, e, today)
+            if result:
+                listed[result] += 1
+            else:
+                problems.append(f"the chat \"{e.get('title') or e.get('id')}\" was skipped: it needs the id from its "
+                                "link and \"last\" as YYYY-MM-DD HH:MM, not in the future")
         elif "times" in e:
             chat = read_chat(e)
             if chat:
@@ -1341,7 +1375,10 @@ def save_chats(entries, today=None):
     write_csv(CHATS, CHAT_COLUMNS, sorted([r[c] for c in CHAT_COLUMNS] for r in rows))
     if by_title is not None:
         print(f"{by_title} new entries, {len(rows)} in total in chats.csv")
-    if read or by_title is None:
+    if listed:
+        print(f"{listed['stored']} chats stored, {listed['known']} already known, {listed['today']} last active "
+              "today (left for the next run)")
+    if read or (by_title is None and not listed):
         print(f"{read} chats read, {new} new messages of yours ({len(keep)} in total in chat-activity.csv)")
     for p in problems:
         print(f"Problem: {p}")
