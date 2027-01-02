@@ -12,6 +12,7 @@
     "clion": "Uni/C",
     "intellij": "Uni/Java"
   },
+  "ignore_apps": ["Some Game"],
   "keywords": {
     "Uni/Databases": ["SQL"],
     "Uni": ["moodle"]

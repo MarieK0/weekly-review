@@ -245,6 +245,7 @@ comes in when Claude has fetched it just before).
 | `private_dirs` | Folders that count as Private, each as its own project. |
 | `repo_subjects` | Folder or repo name prefix → subject, e.g. for GitHub Classroom repos. |
 | `apps` | Part of an app name → `"Area/Project"`, used when the window title gives nothing away. |
+| `ignore_apps` | Apps to leave out completely, by their full name, e.g. a game that Claude controls on its own. They count neither as working time nor as "unassigned". |
 | `keywords` | `"Area/Project"` (or just `"Area"`) → words in window titles, e.g. browser tabs. |
 | `timetable_ical` | iCal link of your timetable. Keep it private; `settings.json` is never committed. |
 | `timetable_subjects` | Course code → subject, e.g. `{"DB": "Databases"}` counts the course `07_DB2VO` as Databases. Courses without a match get their own row. |

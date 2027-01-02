@@ -5,7 +5,7 @@ Only time in which you were at the computer counts (ActivityWatch status "not-af
 
 Mapping, in this order:
 1. Claude does not count here; that already comes from Claude Code (export.py) and from the
-   claude.ai chat log (review.py save-chats).
+   claude.ai chat log (review.py save-chats). Apps in settings.json "ignore_apps" are left out too.
 2. File, folder or project names in the window title (IDEs, Preview, Finder, ...) -> the folder
    they are in (study, work and private folders from settings.json). ONLYOFFICE shows no file
    name in its title; there the document you opened last before counts (documents.csv,
@@ -34,7 +34,9 @@ from export import DOCUMENTS, ONLYOFFICE_RECENTS
 
 API = "http://localhost:5600/api/0"
 DELETE_PER_RUN = 3000
-IGNORE = {"claude"}
+# Apps left out completely, by their full name: the Claude app (see the docstring) and those in
+# settings.json "ignore_apps", e.g. a game that Claude controls on its own
+IGNORE = {"claude"} | {app.lower() for app in SETTINGS.get("ignore_apps") or []}
 # Browsers, by a word in the app name ("Brave Browser", "Google Chrome"); see is_browser
 BROWSERS = {"brave", "chrome", "chromium", "firefox", "safari", "edge", "arc", "opera", "vivaldi"}
 TITLES = os.path.join(BASE, "titles.csv")  # window title -> decision (see the docstring)
